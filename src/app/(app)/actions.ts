@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { getDb } from "@/db";
 import { requireFleet } from "@/server/fleet";
 import { guarded } from "@/server/guarded";
-import { archiveEquipment, createEquipment, updateEquipment, type EquipmentInput } from "@/server/equipmentStore";
+import { archiveEquipment, createEquipment, deleteEquipmentPermanently, updateEquipment, type EquipmentInput } from "@/server/equipmentStore";
 import { recordReading, type ReadingInput } from "@/server/readingsStore";
 import { addSchedule, applyDefaultSchedule, deleteSchedule, updateSchedule, type ScheduleInput } from "@/server/scheduleStore";
 import { deleteServiceRecord, logService, updateServiceRecord, type ServiceEditInput, type ServiceInput } from "@/server/serviceStore";
@@ -67,6 +67,10 @@ export async function updateEquipmentAction(id: string, input: Partial<Equipment
 
 export async function archiveEquipmentAction(id: string) {
   return withFleet(({ fleetId }) => archiveEquipment(getDb(), fleetId, id));
+}
+
+export async function deleteEquipmentPermanentlyAction(id: string) {
+  return withFleet(async ({ fleetId }) => deleteEquipmentPermanently(getDb(), await neonObjectStore(), fleetId, id));
 }
 
 export async function recordReadingAction(input: Omit<ReadingInput, "source" | "observedAt"> & { fromPhoto?: boolean }) {

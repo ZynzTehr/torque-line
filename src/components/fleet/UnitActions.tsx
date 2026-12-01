@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { applyDefaultScheduleAction, archiveEquipmentAction } from "@/app/(app)/actions";
+import { applyDefaultScheduleAction, archiveEquipmentAction, deleteEquipmentPermanentlyAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
 import { SwipeRow } from "@/components/ui/SwipeRow";
 import { useToast } from "@/components/ui/Toast";
@@ -81,35 +81,84 @@ export function ApplyScheduleButton({ equipmentId }: { equipmentId: string }) {
   );
 }
 
-/** Edit a unit's details, or remove it from the fleet after confirmation. */
+/** Edit a unit's details, archive it while keeping history, or permanently delete it and all related records. */
 export function UnitManage({ unit }: { unit: EditableUnit }) {
   const router = useRouter();
   const [sheet, setSheet] = useState<"edit" | "remove" | null>(null);
-  const { pending, error, setError, run } = useAction();
+  const [mode, setMode] = useState<"archive" | "permanent">("archive");
+  const { pending, error, setError, clearError, run } = useAction();
   const { toast } = useToast();
+
+  function closeRemove() {
+    if (pending) return;
+    setSheet(null);
+    setMode("archive");
+    clearError();
+  }
+
   return (
     <>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSheet("edit")}>Edit unit</button>
-        <button type="button" className="btn btn-ghost btn-sm text-danger" onClick={() => setSheet("remove")}>Remove unit</button>
+        <button type="button" className="btn btn-ghost btn-sm text-danger" onClick={() => { setMode("archive"); clearError(); setSheet("remove"); }}>Remove unit</button>
       </div>
-      {error && <p role="alert" className="text-danger text-xs">{error}</p>}
+      {error && sheet !== "remove" && <p role="alert" className="text-danger text-xs">{error}</p>}
       <AddEquipmentSheet existing={unit} open={sheet === "edit"} onClose={() => setSheet(null)} />
-      <Sheet open={sheet === "remove"} onClose={() => setSheet(null)} title={`Remove unit ${unit.unitNumber}?`}
+      <Sheet open={sheet === "remove"} onClose={closeRemove} title={`Remove unit ${unit.unitNumber}?`}
         footer={<>
-          <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
+          <button type="button" className="btn btn-ghost" onClick={closeRemove}>Keep it</button>
           <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            const r = await run(() => archiveEquipmentAction(unit.id));
-            if (!r) { setSheet(null); return; }
-            if (!r.ok) { setError(r.message); setSheet(null); return; }
-            toast(`Unit ${unit.unitNumber} removed`);
+            const r = await run(() => mode === "permanent"
+              ? deleteEquipmentPermanentlyAction(unit.id)
+              : archiveEquipmentAction(unit.id));
+            if (!r) return;
+            if (!r.ok) { setError(r.message); return; }
+            toast(mode === "permanent" ? `Unit ${unit.unitNumber} permanently deleted` : `Unit ${unit.unitNumber} removed`);
+            closeRemove();
             router.push("/equipment");
-          }}>Remove unit</button>
+          }}>
+            {pending
+              ? (mode === "permanent" ? "Deleting…" : "Removing…")
+              : (mode === "permanent" ? "Delete permanently" : "Remove unit")}
+          </button>
         </>}>
-        <p className="text-secondary text-sm">
-          Unit {unit.unitNumber} leaves the equipment list, the workboard, and the fuel form, and its unit number becomes free to reuse.
-          Its service and fuel history stays in the Records and Fuel pages.
-        </p>
+        <div className="flex flex-col gap-3">
+          <label className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${mode === "archive" ? "border-accent bg-surface-muted" : "border-line"}`}>
+            <input
+              type="radio"
+              name="remove-unit-mode"
+              className="mt-1"
+              checked={mode === "archive"}
+              onChange={() => setMode("archive")}
+            />
+            <span className="flex flex-col gap-0.5 text-sm">
+              <strong>Remove but keep history</strong>
+              <span className="text-secondary text-xs">
+                Unit {unit.unitNumber} leaves the equipment list, workboard, and fuel form, and its unit number becomes free to reuse.
+                Service and fuel history stay in the Records and Fuel pages.
+              </span>
+            </span>
+          </label>
+
+          <label className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${mode === "permanent" ? "border-danger bg-surface-muted" : "border-line"}`}>
+            <input
+              type="radio"
+              name="remove-unit-mode"
+              className="mt-1"
+              checked={mode === "permanent"}
+              onChange={() => setMode("permanent")}
+            />
+            <span className="flex flex-col gap-0.5 text-sm">
+              <strong className="text-danger">Delete permanently with all records</strong>
+              <span className="text-secondary text-xs">
+                Permanently erases Unit {unit.unitNumber}, its schedules, readings, service records, fuel lines, permits,
+                unit-specific insurance policies, diagnostic sessions, and attached photos. Cannot be undone.
+              </span>
+            </span>
+          </label>
+
+          {error && <p role="alert" className="text-danger text-sm">{error}</p>}
+        </div>
       </Sheet>
     </>
   );

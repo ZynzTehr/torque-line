@@ -5,6 +5,7 @@ import { GearStyleSwitcher } from "@/components/shell/GearStyleSwitcher";
 import { SignOutButton } from "@/components/shell/SignOutButton";
 import { AccountClosure } from "@/components/settings/AccountClosure";
 import { ChangePassword } from "@/components/settings/ChangePassword";
+import { ClearFleetData } from "@/components/settings/ClearFleetData";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { getSessionUser } from "@/lib/auth/server";
@@ -40,6 +41,11 @@ export default function Page() {
         <Suspense fallback={null}>
           <AdminLink />
         </Suspense>
+        <section className="card mt-4 max-w-md" aria-labelledby="clear-data-heading">
+          <h3 id="clear-data-heading" className="mb-2">Clear all fleet data</h3>
+          <p className="text-secondary mb-3 text-sm">Remove every unit, record, fuel stop, permit, policy, and photo while keeping your account.</p>
+          <ClearFleetData />
+        </section>
         <section className="card mt-4 max-w-md" aria-labelledby="closure-heading">
           <h3 id="closure-heading" className="mb-2">Close or delete account</h3>
           <p className="text-secondary mb-3 text-sm">Closing keeps your data until you come back. Deleting erases it after 30 days.</p>
