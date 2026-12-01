@@ -12,10 +12,12 @@ import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { ScheduleItemRow } from "@/components/fleet/ScheduleItemActions";
 import { SuggestIntervals } from "@/components/fleet/SuggestIntervals";
 import { UnitCosts } from "@/components/fleet/UnitCosts";
+import { UnitPermitsSection } from "@/components/permits/UnitPermitsSection";
 import { unitCostSummary } from "@/server/fuelStore";
 import { getEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
+import { listUnitPermits } from "@/server/permitsStore";
 import { listSchedules } from "@/server/scheduleStore";
 import { listServiceRecords } from "@/server/serviceStore";
 
@@ -42,10 +44,24 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
   const db = getDb();
   const row = await getEquipment(db, fleetId, id);
   if (!row) notFound();
-  const [scheduleRows, records, costs] = await Promise.all([listSchedules(db, fleetId, id), listServiceRecords(db, fleetId, id), unitCostSummary(db, fleetId, id)]);
-  const receipts = await latestAttachmentIds(db, fleetId, "service_receipt", records.map((r) => r.id));
+  const [scheduleRows, records, costs, permitRows] = await Promise.all([
+    listSchedules(db, fleetId, id),
+    listServiceRecords(db, fleetId, id),
+    unitCostSummary(db, fleetId, id),
+    listUnitPermits(db, fleetId, id),
+  ]);
+  const [receipts, permitDocs] = await Promise.all([
+    latestAttachmentIds(db, fleetId, "service_receipt", records.map((r) => r.id)),
+    latestAttachmentIds(db, fleetId, "permit_document", permitRows.map((p) => p.id)),
+  ]);
   const unit = toBoardEquipment(row);
   const schedules = scheduleRows.map(toBoardSchedule);
+  const unitPermits = permitRows.map((p) => ({
+    id: p.id, equipmentId: p.equipmentId, permitType: p.permitType, permitNumber: p.permitNumber,
+    jurisdiction: p.jurisdiction, issueDate: p.issueDate, expirationDate: p.expirationDate,
+    permanent: p.permanent, fee: p.fee, notes: p.notes, renewedFromId: p.renewedFromId,
+    documentId: permitDocs.get(p.id) ?? null,
+  }));
 
   return (
     <>
@@ -101,6 +117,11 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
           </ul>
         )}
       </section>
+
+      <UnitPermitsSection
+        unit={{ id: row.id, unitNumber: row.unitNumber, type: row.type, label: [row.year, row.make, row.model].filter(Boolean).join(" ") }}
+        permits={unitPermits}
+      />
 
       <section className="workboard-section" aria-labelledby="history-title">
         <div className="section-heading"><div><span className="section-eyebrow">History</span><h3 id="history-title">Service records</h3></div></div>

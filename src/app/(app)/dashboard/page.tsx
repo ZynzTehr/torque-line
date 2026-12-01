@@ -12,6 +12,7 @@ import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
 import { listFleetSchedules } from "@/server/scheduleStore";
 import { fleetServiceSpend } from "@/server/serviceStore";
 import { fleetFuelSpend } from "@/server/fuelStore";
+import { fleetPermitSpend } from "@/server/permitsStore";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
@@ -33,9 +34,10 @@ export default function DashboardPage() {
 async function Workboard() {
   const { fleetId } = await requireFleet();
   const db = getDb();
-  const [equipmentRows, scheduleRows, spend, fuelSpend] = await Promise.all([
-    listEquipment(db, fleetId), listFleetSchedules(db, fleetId), fleetServiceSpend(db, fleetId), fleetFuelSpend(db, fleetId),
+  const [equipmentRows, scheduleRows, spend, fuelSpend, permitSpend] = await Promise.all([
+    listEquipment(db, fleetId), listFleetSchedules(db, fleetId), fleetServiceSpend(db, fleetId), fleetFuelSpend(db, fleetId), fleetPermitSpend(db, fleetId),
   ]);
+  const totalSpend = spend + fuelSpend + permitSpend;
   const units = equipmentRows.map(toBoardEquipment);
   const schedules = scheduleRows.map(toBoardSchedule);
   const board = buildWorkboard(units, schedules);
@@ -60,7 +62,8 @@ async function Workboard() {
         <div><dt>Due soon</dt><dd className={board.counts.dueSoon ? "text-yellow" : ""}>{board.counts.dueSoon}</dd></div>
         <div><dt>Service spend</dt><dd>{spend > 0 ? formatCurrency(spend) : "$0"}</dd></div>
         <div><dt>Fuel spend</dt><dd>{fuelSpend > 0 ? formatCurrency(fuelSpend) : "$0"}</dd></div>
-        <div><dt>Total spend</dt><dd>{spend + fuelSpend > 0 ? formatCurrency(spend + fuelSpend) : "$0"}</dd></div>
+        <div><dt>Permit spend</dt><dd>{permitSpend > 0 ? formatCurrency(permitSpend) : "$0"}</dd></div>
+        <div><dt>Total spend</dt><dd>{totalSpend > 0 ? formatCurrency(totalSpend) : "$0"}</dd></div>
       </dl>
 
       <section className="workboard-section" aria-labelledby="attention-title">
