@@ -261,5 +261,15 @@ export async function lookupIntervals(t: AiTransport | null, v: VehicleInfo) {
   if (r.data.overall_confidence === "low") globalWarnings.unshift("The AI has LOW confidence in these intervals. Treat them as rough estimates and cross-check with your service provider.");
   const flagged = items.filter((i) => i.warnings.length).length;
   if (flagged) globalWarnings.push(`${flagged} item(s) have values outside expected ranges. Review the warnings on each item.`);
-  return { ok: true as const, model: r.model, data: { vehicleIdentified: r.data.vehicle_identified, items, notes: r.data.notes, globalWarnings } };
+  return {
+    ok: true as const,
+    model: r.model,
+    data: {
+      vehicleIdentified: r.data.vehicle_identified,
+      overallConfidence: r.data.overall_confidence,
+      items,
+      notes: r.data.notes,
+      globalWarnings,
+    },
+  };
 }

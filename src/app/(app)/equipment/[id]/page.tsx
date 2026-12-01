@@ -110,7 +110,7 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
       <section className="workboard-section" aria-labelledby="pm-title">
         <div className="section-heading">
           <div><span className="section-eyebrow">Preventive maintenance</span><h3 id="pm-title">Schedule ({schedules.length})</h3></div>
-          <SuggestIntervals equipmentId={unit.id} />
+          <SuggestIntervals equipmentId={unit.id} existingCount={schedules.length} />
         </div>
         {schedules.length === 0 ? (
           <div className="card flex flex-wrap items-center justify-between gap-3">

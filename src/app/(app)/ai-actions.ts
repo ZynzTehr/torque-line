@@ -11,7 +11,7 @@ import { fileToImageBlock, MAX_IMAGES } from "@/server/aiImages";
 import { appendTurn, createSession, getSession, markCause, replaceCauses, resolveSession } from "@/server/diagnosticsStore";
 import { getEquipment, listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
-import { addSchedule } from "@/server/scheduleStore";
+import { acceptSchedules } from "@/server/scheduleStore";
 import { listAttachments, readAttachment, saveAttachment } from "@/server/attachmentsStore";
 import { guarded } from "@/server/guarded";
 import { neonObjectStore } from "@/server/objectStore";
@@ -112,16 +112,17 @@ export async function lookupIntervalsAction(equipmentId: string) {
 }
 
 /** Nothing the AI suggests is saved until the owner picks the items to keep. */
-export async function acceptIntervalsAction(equipmentId: string, items: { name: string; category: "PM-A" | "PM-B" | "PM-C" | "Annual"; mileageInterval: number | null; timeInterval: number | null; description: string; sourceDetail: string }[]) {
+export async function acceptIntervalsAction(
+  equipmentId: string,
+  items: { name: string; category: "PM-A" | "PM-B" | "PM-C" | "Annual"; mileageInterval: number | null; timeInterval: number | null; description: string; sourceDetail: string }[],
+  mode: "add" | "replace" = "add",
+) {
   return guarded("acceptIntervalsAction", async () => {
     const { fleetId } = await requireFleet();
-    const added: string[] = [];
-    for (const item of items.slice(0, 40)) {
-      const r = await addSchedule(getDb(), fleetId, equipmentId, { ...item, source: "ai_accepted" });
-      if (r.ok) added.push(item.name);
-    }
-    if (added.length) refresh();
-    return { ok: true as const, added: added.length, skipped: Math.min(items.length, 40) - added.length };
+    const r = await acceptSchedules(getDb(), fleetId, equipmentId, items, mode);
+    if (!r.ok) return r;
+    if (r.added + r.updated + r.removed > 0) refresh();
+    return r;
   });
 }
 
