@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import { attachReceiptAction, createPermitAction, removeAttachmentAction, renewPermitAction, updatePermitAction } from "@/app/(app)/actions";
+import { readPermitDocumentAction } from "@/app/(app)/ai-actions";
 import { PhotoButton, ReceiptPreview, useHeldPhoto } from "@/components/fleet/PhotoButton";
 import { Sheet } from "@/components/ui/Sheet";
 import { useToast } from "@/components/ui/Toast";
@@ -97,7 +98,7 @@ export function PermitSheet({
   );
   const [fee, setFee] = useState(source?.fee != null ? String(source.fee) : "");
   const [notes, setNotes] = useState(renewing ? "" : (existing?.notes ?? ""));
-  const [aiNote, setAiNote] = useState<string | null>(null);
+  const [aiNote, setAiNote] = useState<{ text: string; confidence: "high" | "medium" | "low" } | null>(null);
   const { file: docFile, preview, hold: holdDoc } = useHeldPhoto();
   const [dropExisting, setDropExisting] = useState(false);
   const [savedWithoutDoc, setSavedWithoutDoc] = useState(false);
@@ -205,11 +206,44 @@ export function PermitSheet({
     >
       <form id="permit-form" onSubmit={submit} className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-2">
+          <PhotoButton
+            label={existing ? "Re-read document photo" : "Fill from document photo"}
+            onError={setError}
+            onPhoto={async (photo) => {
+              clearError();
+              holdDoc(photo);
+              const form = new FormData();
+              form.set("photo", photo);
+              const r = await readPermitDocumentAction(form);
+              if (!r.ok) { setError(`${r.message} The photo will still be saved with the permit.`); return; }
+              let targetUnit = selectedUnit;
+              if (!renewing && r.matchedEquipmentId) {
+                const matched = units.find((u) => u.id === r.matchedEquipmentId);
+                if (matched) {
+                  setEquipmentId(matched.id);
+                  targetUnit = matched;
+                }
+              }
+              const targetEligible = targetUnit ? getEligiblePermitTypes(targetUnit.type) : Object.values(PERMIT_DEFINITIONS);
+              if (targetEligible.some((t) => t.key === r.permit_type)) setPermitType(r.permit_type);
+              if (r.permit_number) setPermitNumber(r.permit_number);
+              if (r.jurisdiction) setJurisdiction(r.jurisdiction);
+              if (r.issue_date) setIssueDate(r.issue_date);
+              setPermanent(r.permanent);
+              if (r.permanent) setExpirationDate("");
+              else if (r.expiration_date) setExpirationDate(r.expiration_date);
+              if (r.cost != null) setFee(String(r.cost));
+              if (r.notes) setNotes(r.notes);
+              const matchNote = r.matchedEquipmentId && !renewing ? " Matched unit from document." : "";
+              setAiNote({
+                confidence: r.confidence,
+                text: `Filled from the document.${matchNote} Review every field before saving.`,
+              });
+            }}
+          />
           {scanSlot?.((fields) => {
             if (fields.photo) holdDoc(fields.photo);
-            if (fields.equipmentId && units.some((u) => u.id === fields.equipmentId)) {
-              handleUnitChange(fields.equipmentId);
-            }
+            if (fields.equipmentId && units.some((u) => u.id === fields.equipmentId)) handleUnitChange(fields.equipmentId);
             if (fields.permitType) setPermitType(fields.permitType);
             if (fields.permitNumber) setPermitNumber(fields.permitNumber);
             if (fields.jurisdiction) setJurisdiction(fields.jurisdiction);
@@ -218,16 +252,23 @@ export function PermitSheet({
             if (fields.expirationDate) setExpirationDate(fields.expirationDate);
             if (fields.fee != null) setFee(String(fields.fee));
             if (fields.notes) setNotes(fields.notes);
-            if (fields.statusNote) setAiNote(fields.statusNote);
+            if (fields.statusNote) setAiNote({ confidence: "medium", text: fields.statusNote });
           })}
           <PhotoButton
-            label="Attach document photo"
+            label="Attach photo only"
             busyLabel="Preparing photo…"
             onError={setError}
             onPhoto={async (photo) => holdDoc(photo)}
           />
         </div>
-        {aiNote && <p className="text-secondary text-sm" role="status">{aiNote}</p>}
+        {aiNote && (
+          <div role="status" className={`flex flex-wrap items-center gap-2 text-sm${aiNote.confidence === "low" ? " alert-item alert-item-yellow" : " text-secondary"}`}>
+            <span className={`badge ${aiNote.confidence === "high" ? "badge-green" : aiNote.confidence === "medium" ? "badge-yellow" : "badge-red"}`}>
+              {aiNote.confidence} confidence
+            </span>
+            <span>{aiNote.text}</span>
+          </div>
+        )}
         <ReceiptPreview
           preview={preview}
           savedId={existingDoc}

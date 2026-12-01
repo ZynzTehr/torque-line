@@ -5,11 +5,11 @@ import { getDb } from "@/db";
 import { buildDiagnosisTurn, buildRefineTurn, runDiagnosis, type StoredTurn } from "@/ai/diagnose";
 import type { CauseStatus } from "@/ai/diagnosis";
 import { anthropicTransport, type AiFailure } from "@/ai/structured";
-import { imageBlock, lookupIntervals, readFuelReceipt, readMeter, readServiceReceipt, type ImageType } from "@/ai/tasks";
+import { imageBlock, lookupIntervals, matchUnitByVinOrNumber, readFuelReceipt, readInsuranceDocument, readMeter, readPermitDocument, readServiceReceipt, type ImageType } from "@/ai/tasks";
 import { consumeAiRequest } from "@/server/aiQuota";
 import { fileToImageBlock, MAX_IMAGES } from "@/server/aiImages";
 import { appendTurn, createSession, getSession, markCause, replaceCauses, resolveSession } from "@/server/diagnosticsStore";
-import { getEquipment } from "@/server/equipmentStore";
+import { getEquipment, listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { addSchedule } from "@/server/scheduleStore";
 import { listAttachments, readAttachment, saveAttachment } from "@/server/attachmentsStore";
@@ -67,6 +67,36 @@ export async function readFuelReceiptAction(form: FormData) {
     if (!r.ok) return aiFailure(r.code);
     if (!r.data.is_fuel_receipt) return { ok: false as const, message: "That doesn't look like a fuel receipt.", manual: true };
     return { ok: true as const, ...r.data };
+  });
+}
+
+export async function readPermitDocumentAction(form: FormData) {
+  return guarded("readPermitDocumentAction", async () => {
+    const ctx = await requireFleet();
+    const image = await fileToImageBlock(form.get("photo"));
+    if (!image.ok) return { ok: false as const, message: image.message };
+    if (!(await spend(ctx.fleetId)).ok) return aiFailure("quota");
+    const r = await readPermitDocument(anthropicTransport(), image.block);
+    if (!r.ok) return aiFailure(r.code);
+    if (!r.data.is_permit_document) return { ok: false as const, message: "That doesn't look like a permit or registration document.", manual: true };
+    const units = await listEquipment(getDb(), ctx.fleetId);
+    const matchedEquipmentId = matchUnitByVinOrNumber(units, r.data.vin, r.data.unit_number);
+    return { ok: true as const, ...r.data, matchedEquipmentId };
+  });
+}
+
+export async function readInsuranceDocumentAction(form: FormData) {
+  return guarded("readInsuranceDocumentAction", async () => {
+    const ctx = await requireFleet();
+    const image = await fileToImageBlock(form.get("photo"));
+    if (!image.ok) return { ok: false as const, message: image.message };
+    if (!(await spend(ctx.fleetId)).ok) return aiFailure("quota");
+    const r = await readInsuranceDocument(anthropicTransport(), image.block);
+    if (!r.ok) return aiFailure(r.code);
+    if (!r.data.is_insurance_document) return { ok: false as const, message: "That doesn't look like an insurance certificate or policy.", manual: true };
+    const units = await listEquipment(getDb(), ctx.fleetId);
+    const matchedEquipmentId = matchUnitByVinOrNumber(units, r.data.vin, r.data.unit_number);
+    return { ok: true as const, ...r.data, matchedEquipmentId };
   });
 }
 

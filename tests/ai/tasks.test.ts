@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AiTransport } from "@/ai/structured";
-import { lookupIntervals, readFuelReceipt, readMeter, readServiceReceipt, imageBlock } from "@/ai/tasks";
+import { imageBlock, lookupIntervals, matchUnitByVinOrNumber, readFuelReceipt, readInsuranceDocument, readMeter, readPermitDocument, readServiceReceipt } from "@/ai/tasks";
 
 const fake = (parsed: unknown): AiTransport & { last: () => Record<string, unknown> } => {
   const calls: Record<string, unknown>[] = [];
@@ -146,5 +146,38 @@ describe("lookupIntervals", () => {
     const r = await lookupIntervals(fake({ vehicle_identified: true, overall_confidence: "high", notes: "", items: [item({ name: "Woof oil change" })] }), { type: "tractor" });
     if (!r.ok) throw new Error("expected ok");
     expect(r.data.items[0].warnings).toContain("Item text contains out-of-context wording.");
+  });
+});
+
+describe("readPermitDocument & readInsuranceDocument", () => {
+  it("reads and normalizes a permit document at medium effort on Haiku", async () => {
+    const t = fake({
+      is_permit_document: true, permit_type: "ifta", permit_number: "TX-IFTA-2026-88412", jurisdiction: "TX",
+      issue_date: "2026-01-01", expiration_date: "2026-12-31", permanent: false,
+      vin: "1FUJGLDR8LL123456", unit_number: "T-12", cost: 25, notes: null, confidence: "high",
+    });
+    const r = await readPermitDocument(t, img);
+    expect(r).toMatchObject({ ok: true, model: "claude-haiku-5-5", data: { is_permit_document: true, permit_type: "ifta", permit_number: "TX-IFTA-2026-88412", cost: 25 } });
+    expect((t.last() as { output_config: { effort: string } }).output_config.effort).toBe("medium");
+  });
+
+  it("reads an insurance certificate and maps unrecognised coverage to custom", async () => {
+    const t = fake({
+      is_insurance_document: true, policy_type: "unrecognised", policy_number: "GWC-1", carrier: "Great West",
+      broker: null, effective_date: "2026-01-01", expiration_date: "2027-01-01", coverage_limit: 1000000,
+      deductible: 2500, premium: 14500, vin: null, unit_number: null, notes: null, confidence: "medium",
+    });
+    const r = await readInsuranceDocument(t, img);
+    expect(r).toMatchObject({ ok: true, data: { is_insurance_document: true, policy_type: "custom", policy_number: "GWC-1", premium: 14500 } });
+  });
+
+  it("matches units by exact VIN first, then normalized unit number", () => {
+    const units = [
+      { id: "u1", unitNumber: "T-12", normalizedUnitNumber: "T-12", vin: "1FUJGLDR8LL123456" },
+      { id: "u2", unitNumber: "104", normalizedUnitNumber: "104", vin: "3AKJHHDR5MS999999" },
+    ];
+    expect(matchUnitByVinOrNumber(units, "1fujgldr8ll123456", "104")).toBe("u1"); // VIN wins over unit number
+    expect(matchUnitByVinOrNumber(units, null, " t-12 ")).toBe("u1");
+    expect(matchUnitByVinOrNumber(units, "UNKNOWNVIN1234567", "999")).toBeNull();
   });
 });
