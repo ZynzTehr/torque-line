@@ -8,10 +8,13 @@ import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
 import { DashboardQuickActions } from "@/components/fleet/DashboardQuickActions";
 import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/components/fleet/UnitActions";
 import { UnitThumb } from "@/components/fleet/UnitThumb";
+import { ImportBackupControl } from "@/components/settings/ImportBackupControl";
+import { SampleFleetButton } from "@/components/settings/SampleFleetButton";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
+import { isFleetEmpty } from "@/server/importStore";
 import { listFleetSchedules } from "@/server/scheduleStore";
 import { fleetServiceSpend } from "@/server/serviceStore";
 import { fleetFuelSpend } from "@/server/fuelStore";
@@ -58,6 +61,7 @@ async function Workboard() {
   const hasAttention = board.attention.length + board.noSchedule.length + board.stale.length > 0;
 
   if (!units.length) {
+    const empty = await isFleetEmpty(db, fleetId);
     return (
       <>
         <header className="page-header workboard-header">
@@ -67,8 +71,12 @@ async function Workboard() {
           <section className="workboard-welcome">
             <span className="section-eyebrow">Your fleet starts here</span>
             <h3>Add your first unit.</h3>
-            <p>Start with a truck, trailer, or reefer. Then record its last service so the next due date has a useful starting point.</p>
-            <AddEquipmentButton label="Add equipment" primary />
+            <p>Start with a truck, trailer, or reefer, explore the 15-unit sample fleet, or import a FleetPulse JSON backup.</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <AddEquipmentButton label="Add equipment" primary />
+              {empty && <SampleFleetButton />}
+              {empty && <ImportBackupControl fleetEmpty={true} />}
+            </div>
           </section>
         </div>
       </>

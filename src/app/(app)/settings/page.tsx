@@ -6,11 +6,14 @@ import { SignOutButton } from "@/components/shell/SignOutButton";
 import { AccountClosure } from "@/components/settings/AccountClosure";
 import { ChangePassword } from "@/components/settings/ChangePassword";
 import { ClearFleetData } from "@/components/settings/ClearFleetData";
+import { ImportBackupControl } from "@/components/settings/ImportBackupControl";
+import { SampleFleetButton } from "@/components/settings/SampleFleetButton";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { getSessionUser } from "@/lib/auth/server";
 import { platformRoleOf } from "@/server/adminStore";
 import { requireFleet } from "@/server/fleet";
+import { isFleetEmpty } from "@/server/importStore";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -29,9 +32,17 @@ export default function Page() {
         </section>
         <section className="card mt-4 max-w-md" aria-labelledby="data-heading">
           <h3 id="data-heading" className="mb-2">Your data</h3>
-          <p className="text-secondary mb-3 text-sm">One zip file: spreadsheets of your units, service, fuel, readings, schedules and diagnoses, plus every receipt photo.</p>
+          <p className="text-secondary mb-3 text-sm">One zip file: spreadsheets of your units, service, fuel, readings, schedules, permits, insurance, and diagnoses, plus every photo.</p>
           {/* No `download` attribute: the route's Content-Disposition saves the zip, and a redirect to sign in or the paused page still navigates. */}
-          <a className="btn btn-secondary" href="/api/export">Download my data</a>
+          <div className="flex flex-wrap gap-2">
+            <a className="btn btn-secondary" href="/api/export">Download my data</a>
+          </div>
+          <div className="mt-4 border-t border-line pt-4">
+            <h4 className="mb-1 text-sm font-semibold">Import &amp; sample fleet</h4>
+            <Suspense fallback={<p className="text-secondary text-xs">Checking fleet status…</p>}>
+              <ImportAndSampleControls />
+            </Suspense>
+          </div>
         </section>
         <section className="card mt-4 max-w-md" aria-labelledby="appearance-heading">
           <h3 id="appearance-heading" className="mb-2">Gear style</h3>
@@ -67,6 +78,26 @@ async function SignedInAs() {
 async function Closure() {
   const { user } = await requireFleet();
   return <AccountClosure email={user.email} />;
+}
+
+async function ImportAndSampleControls() {
+  const { fleetId, sampleLoadedAt } = await requireFleet();
+  const empty = await isFleetEmpty(getDb(), fleetId);
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-secondary text-xs">
+        {empty
+          ? "Bring in a FleetPulse JSON backup (encrypted or plain), or load the 15-unit sample fleet to explore."
+          : sampleLoadedAt
+            ? "The sample fleet is currently loaded. Use Clear sample data in the top banner before importing your own backup."
+            : "Import and sample fleet work on an empty fleet. Use Clear all fleet data below first if you want to start fresh."}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <ImportBackupControl fleetEmpty={empty} />
+        <SampleFleetButton disabled={!empty} />
+      </div>
+    </div>
+  );
 }
 
 /** Shown only to platform admins. */

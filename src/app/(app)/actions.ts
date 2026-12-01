@@ -13,7 +13,10 @@ import { neonObjectStore } from "@/server/objectStore";
 import { addFuelStop, deleteFuelStop, updateFuelStop, type FuelStopInput } from "@/server/fuelStore";
 import { createPermit, deletePermit, renewPermit, updatePermit, type PermitInput } from "@/server/permitsStore";
 import { createPolicy, deletePolicy, renewPolicy, updatePolicy, type PolicyInput } from "@/server/insuranceStore";
+import { clearFleetData } from "@/server/fleetClear";
+import { importLegacyBackup } from "@/server/importStore";
 import { decodeVin } from "@/server/vinDecode";
+import { createSampleFleetBackup } from "@/domain/sampleFleet";
 
 /**
  * Server actions are public HTTP endpoints. Each one derives the fleet from the session through
@@ -220,5 +223,25 @@ export async function deletePolicyAction(id: string) {
     const r = await deletePolicy(getDb(), fleetId, id);
     if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "insurance_document", parentId: id });
     return r;
+  });
+}
+
+export async function importLegacyBackupAction(rawPayload: unknown) {
+  return withFleet((actor) => importLegacyBackup(getDb(), actor, rawPayload));
+}
+
+export async function loadSampleFleetAction() {
+  return withFleet((actor) => importLegacyBackup(getDb(), actor, createSampleFleetBackup(), { markSample: true }));
+}
+
+export async function clearSampleDataAction() {
+  return guarded("clearSampleDataAction", async () => {
+    const { fleetId, sampleLoadedAt } = await requireFleet();
+    if (!sampleLoadedAt) {
+      return { ok: false as const, code: "not-sample" as const, message: "Only sample data can be cleared without a password. Use Clear all data in Settings." };
+    }
+    await clearFleetData(getDb(), await neonObjectStore(), fleetId);
+    refresh();
+    return { ok: true as const };
   });
 }

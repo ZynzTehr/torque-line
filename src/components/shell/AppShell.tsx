@@ -22,7 +22,7 @@ const NO_SWIPE = "[data-no-swipe], input, textarea, select, [role='slider'], .sw
  * The shell is static so it lands in the prerendered page; only the active-link highlight
  * reads the path (behind Suspense), and swipes read it from the browser at gesture time.
  */
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, banner }: { children: ReactNode; banner?: ReactNode }) {
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const start = useRef<{ x: number; y: number; t: number } | null>(null);
@@ -86,6 +86,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <GearsStage />
         <main id="main-content" className="main-content touch-pan-y pb-24 md:pb-0" onPointerDown={onPointerDown} onPointerUp={onPointerUp}
           onPointerCancel={() => { start.current = null; }}>
+          {banner}
           {children}
         </main>
 

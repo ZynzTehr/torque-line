@@ -9,7 +9,15 @@ export type AppDb = PgDatabase<PgQueryResultHKT, typeof schema>;
 export interface FleetUser { id: string; email: string; name: string | null }
 export type FleetStatus = (typeof schema.fleetStatus.enumValues)[number];
 /** `account` is null while the account is open; otherwise the user closed it or scheduled its deletion. */
-export interface FleetContext { user: FleetUser; fleetId: string; fleetName: string; status: FleetStatus; account: AccountState | null }
+export interface FleetContext {
+  user: FleetUser;
+  fleetId: string;
+  fleetName: string;
+  status: FleetStatus;
+  account: AccountState | null;
+  sampleLoadedAt: Date | null;
+  tourSeenAt: Date | null;
+}
 
 /** Refresh the owner's email and last-seen time, at most every 15 minutes per fleet. */
 async function touchFleet(db: AppDb, fleetId: string, email: string) {
@@ -29,6 +37,7 @@ export async function resolveFleetForUser(db: AppDb, user: FleetUser): Promise<F
   const existing = await db
     .select({
       fleetId: schema.fleets.id, fleetName: schema.fleets.name, status: schema.fleets.status,
+      sampleLoadedAt: schema.fleets.sampleLoadedAt, tourSeenAt: schema.memberships.tourSeenAt,
       accountState: schema.accountStates.state, purgeAfter: schema.accountStates.purgeAfter,
     })
     .from(schema.memberships)
@@ -47,15 +56,15 @@ export async function resolveFleetForUser(db: AppDb, user: FleetUser): Promise<F
       .insert(schema.fleets)
       .values({ ownerUserId: user.id, name: user.name ? `${user.name}'s fleet` : "My fleet", ownerEmail: user.email, lastSeenAt: sql`now()` })
       .onConflictDoNothing({ target: schema.fleets.ownerUserId })
-      .returning({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status });
+      .returning({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt });
     if (created) {
       await tx.insert(schema.memberships).values({ fleetId: created.id, userId: user.id, role: "owner" });
-      return { user, fleetId: created.id, fleetName: created.name, status: created.status, account: null };
+      return { user, fleetId: created.id, fleetName: created.name, status: created.status, account: null, sampleLoadedAt: created.sampleLoadedAt, tourSeenAt: null };
     }
     const [owned] = await tx
-      .select({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status })
+      .select({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt })
       .from(schema.fleets)
       .where(eq(schema.fleets.ownerUserId, user.id));
-    return { user, fleetId: owned.id, fleetName: owned.name, status: owned.status, account: null };
+    return { user, fleetId: owned.id, fleetName: owned.name, status: owned.status, account: null, sampleLoadedAt: owned.sampleLoadedAt, tourSeenAt: null };
   });
 }
