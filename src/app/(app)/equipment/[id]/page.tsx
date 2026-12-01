@@ -12,11 +12,13 @@ import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { ScheduleItemRow } from "@/components/fleet/ScheduleItemActions";
 import { SuggestIntervals } from "@/components/fleet/SuggestIntervals";
 import { UnitCosts } from "@/components/fleet/UnitCosts";
+import { UnitInsuranceSection } from "@/components/insurance/UnitInsuranceSection";
 import { UnitPermitsSection } from "@/components/permits/UnitPermitsSection";
 import { unitCostSummary } from "@/server/fuelStore";
 import { getEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
+import { listPoliciesForUnit } from "@/server/insuranceStore";
 import { listUnitPermits } from "@/server/permitsStore";
 import { listSchedules } from "@/server/scheduleStore";
 import { listServiceRecords } from "@/server/serviceStore";
@@ -44,15 +46,17 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
   const db = getDb();
   const row = await getEquipment(db, fleetId, id);
   if (!row) notFound();
-  const [scheduleRows, records, costs, permitRows] = await Promise.all([
+  const [scheduleRows, records, costs, permitRows, policyRows] = await Promise.all([
     listSchedules(db, fleetId, id),
     listServiceRecords(db, fleetId, id),
     unitCostSummary(db, fleetId, id),
     listUnitPermits(db, fleetId, id),
+    listPoliciesForUnit(db, fleetId, id),
   ]);
-  const [receipts, permitDocs] = await Promise.all([
+  const [receipts, permitDocs, policyDocs] = await Promise.all([
     latestAttachmentIds(db, fleetId, "service_receipt", records.map((r) => r.id)),
     latestAttachmentIds(db, fleetId, "permit_document", permitRows.map((p) => p.id)),
+    latestAttachmentIds(db, fleetId, "insurance_document", policyRows.map((p) => p.id)),
   ]);
   const unit = toBoardEquipment(row);
   const schedules = scheduleRows.map(toBoardSchedule);
@@ -61,6 +65,13 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
     jurisdiction: p.jurisdiction, issueDate: p.issueDate, expirationDate: p.expirationDate,
     permanent: p.permanent, fee: p.fee, notes: p.notes, renewedFromId: p.renewedFromId,
     documentId: permitDocs.get(p.id) ?? null,
+  }));
+  const unitPolicies = policyRows.map((p) => ({
+    id: p.id, equipmentId: p.equipmentId, coverageType: p.coverageType, carrier: p.carrier,
+    policyNumber: p.policyNumber, broker: p.broker, coverageLimit: p.coverageLimit,
+    deductible: p.deductible, annualPremium: p.annualPremium, effectiveDate: p.effectiveDate,
+    expirationDate: p.expirationDate, notes: p.notes, renewedFromId: p.renewedFromId,
+    documentId: policyDocs.get(p.id) ?? null,
   }));
 
   return (
@@ -121,6 +132,11 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
       <UnitPermitsSection
         unit={{ id: row.id, unitNumber: row.unitNumber, type: row.type, label: [row.year, row.make, row.model].filter(Boolean).join(" ") }}
         permits={unitPermits}
+      />
+
+      <UnitInsuranceSection
+        unit={{ id: row.id, unitNumber: row.unitNumber, type: row.type, label: [row.year, row.make, row.model].filter(Boolean).join(" ") }}
+        policies={unitPolicies}
       />
 
       <section className="workboard-section" aria-labelledby="history-title">

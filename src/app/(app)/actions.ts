@@ -12,6 +12,7 @@ import { deleteAttachments, listAttachments, saveAttachment } from "@/server/att
 import { neonObjectStore } from "@/server/objectStore";
 import { addFuelStop, deleteFuelStop, updateFuelStop, type FuelStopInput } from "@/server/fuelStore";
 import { createPermit, deletePermit, renewPermit, updatePermit, type PermitInput } from "@/server/permitsStore";
+import { createPolicy, deletePolicy, renewPolicy, updatePolicy, type PolicyInput } from "@/server/insuranceStore";
 
 /**
  * Server actions are public HTTP endpoints. Each one derives the fleet from the session through
@@ -162,6 +163,35 @@ export async function deletePermitAction(id: string) {
   return withFleet(async ({ fleetId }) => {
     const r = await deletePermit(getDb(), fleetId, id);
     if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "permit_document", parentId: id });
+    return r;
+  });
+}
+
+export async function createPolicyAction(input: PolicyInput) {
+  return withFleet(async (actor) => {
+    const r = await createPolicy(getDb(), actor, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function updatePolicyAction(id: string, input: PolicyInput) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await updatePolicy(getDb(), fleetId, id, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function renewPolicyAction(oldId: string, input: Omit<PolicyInput, "renewedFromId">) {
+  return withFleet(async (actor) => {
+    const r = await renewPolicy(getDb(), actor, oldId, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function deletePolicyAction(id: string) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await deletePolicy(getDb(), fleetId, id);
+    if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "insurance_document", parentId: id });
     return r;
   });
 }

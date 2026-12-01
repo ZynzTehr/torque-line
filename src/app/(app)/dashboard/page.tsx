@@ -12,6 +12,7 @@ import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
 import { listFleetSchedules } from "@/server/scheduleStore";
 import { fleetServiceSpend } from "@/server/serviceStore";
 import { fleetFuelSpend } from "@/server/fuelStore";
+import { fleetInsuranceSpend } from "@/server/insuranceStore";
 import { fleetPermitSpend } from "@/server/permitsStore";
 
 export const metadata: Metadata = { title: "Dashboard" };
@@ -34,10 +35,15 @@ export default function DashboardPage() {
 async function Workboard() {
   const { fleetId } = await requireFleet();
   const db = getDb();
-  const [equipmentRows, scheduleRows, spend, fuelSpend, permitSpend] = await Promise.all([
-    listEquipment(db, fleetId), listFleetSchedules(db, fleetId), fleetServiceSpend(db, fleetId), fleetFuelSpend(db, fleetId), fleetPermitSpend(db, fleetId),
+  const [equipmentRows, scheduleRows, spend, fuelSpend, permitSpend, insuranceSpend] = await Promise.all([
+    listEquipment(db, fleetId),
+    listFleetSchedules(db, fleetId),
+    fleetServiceSpend(db, fleetId),
+    fleetFuelSpend(db, fleetId),
+    fleetPermitSpend(db, fleetId),
+    fleetInsuranceSpend(db, fleetId),
   ]);
-  const totalSpend = spend + fuelSpend + permitSpend;
+  const totalSpend = spend + fuelSpend + permitSpend + insuranceSpend;
   const units = equipmentRows.map(toBoardEquipment);
   const schedules = scheduleRows.map(toBoardSchedule);
   const board = buildWorkboard(units, schedules);
@@ -63,8 +69,12 @@ async function Workboard() {
         <div><dt>Service spend</dt><dd>{spend > 0 ? formatCurrency(spend) : "$0"}</dd></div>
         <div><dt>Fuel spend</dt><dd>{fuelSpend > 0 ? formatCurrency(fuelSpend) : "$0"}</dd></div>
         <div><dt>Permit spend</dt><dd>{permitSpend > 0 ? formatCurrency(permitSpend) : "$0"}</dd></div>
+        <div><dt>Insurance spend</dt><dd>{insuranceSpend > 0 ? formatCurrency(insuranceSpend) : "$0"}</dd></div>
         <div><dt>Total spend</dt><dd>{totalSpend > 0 ? formatCurrency(totalSpend) : "$0"}</dd></div>
       </dl>
+      <p className="text-secondary -mt-4 mb-4 text-xs">
+        All recorded spending across service, fuel, permits, and active commercial insurance policies.
+      </p>
 
       <section className="workboard-section" aria-labelledby="attention-title">
         <div className="section-heading">
