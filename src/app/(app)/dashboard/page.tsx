@@ -10,6 +10,7 @@ import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/componen
 import { UnitThumb } from "@/components/fleet/UnitThumb";
 import { ImportBackupControl } from "@/components/settings/ImportBackupControl";
 import { SampleFleetButton } from "@/components/settings/SampleFleetButton";
+import { TourAutoOpen } from "@/components/shell/GuidedTour";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
@@ -41,7 +42,7 @@ export default function DashboardPage() {
 }
 
 async function Workboard() {
-  const { fleetId } = await requireFleet();
+  const { fleetId, tourSeenAt } = await requireFleet();
   const db = getDb();
   const [equipmentRows, scheduleRows, spend, fuelSpend, permitSpend, insuranceSpend] = await Promise.all([
     listEquipment(db, fleetId),
@@ -64,6 +65,7 @@ async function Workboard() {
     const empty = await isFleetEmpty(db, fleetId);
     return (
       <>
+        <TourAutoOpen shouldOpen={tourSeenAt == null} />
         <header className="page-header workboard-header">
           <h2>Fleet workboard</h2>
         </header>
@@ -85,6 +87,7 @@ async function Workboard() {
 
   return (
     <>
+      <TourAutoOpen shouldOpen={tourSeenAt == null} />
       <header className="page-header workboard-header flex flex-wrap items-center justify-between gap-3">
         <h2>Fleet workboard</h2>
         <DashboardQuickActions units={units} schedules={schedules} />

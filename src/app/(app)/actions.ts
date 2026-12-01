@@ -1,7 +1,9 @@
 "use server";
 
 import { refresh } from "next/cache";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
+import * as schema from "@/db/schema";
 import { requireFleet } from "@/server/fleet";
 import { guarded } from "@/server/guarded";
 import { archiveEquipment, createEquipment, deleteEquipmentPermanently, updateEquipment, type EquipmentInput } from "@/server/equipmentStore";
@@ -242,6 +244,17 @@ export async function clearSampleDataAction() {
     }
     await clearFleetData(getDb(), await neonObjectStore(), fleetId);
     refresh();
+    return { ok: true as const };
+  });
+}
+
+export async function markTourSeenAction() {
+  return guarded("markTourSeenAction", async () => {
+    const { fleetId, user } = await requireFleet();
+    await getDb()
+      .update(schema.memberships)
+      .set({ tourSeenAt: new Date() })
+      .where(and(eq(schema.memberships.fleetId, fleetId), eq(schema.memberships.userId, user.id)));
     return { ok: true as const };
   });
 }

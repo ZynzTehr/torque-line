@@ -8,6 +8,7 @@ import { GearsStage } from "@/components/fx/GearsStage";
 import { ToastProvider } from "@/components/ui/Toast";
 import { BRAND } from "@/lib/brand";
 import { classifySwipe, isSectionActive, NAV_GROUPS, navDirection, PRIMARY_TABS, sectionIndex } from "./sections";
+import { TourProvider, useTour } from "./GuidedTour";
 import { SignOutButton } from "./SignOutButton";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
@@ -59,44 +60,47 @@ export function AppShell({ children, banner }: { children: ReactNode; banner?: R
 
   return (
     <ToastProvider>
-      <div id="app" className="dashboard-app">
-        <button className="mobile-toggle" aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="sidebar"
-          onClick={toggleMenu}>
-          <Icon name="menu" />
-        </button>
+      <TourProvider>
+        <div id="app" className="dashboard-app">
+          <button className="mobile-toggle" aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="sidebar"
+            onClick={toggleMenu}>
+            <Icon name="menu" />
+          </button>
 
-        <aside id="sidebar" className={`sidebar${menuOpen ? " open" : ""}`}>
-          <div className="sidebar-brand">
-            <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#0a0e17" /><polyline points="4,18 10,18 13,10 16,24 19,14 22,18 28,18" fill="none" stroke="#22d3ee" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            <span className="sidebar-brand-name text-lg font-bold">{BRAND.name}</span>
-          </div>
-          <nav className="sidebar-nav" aria-label="Main">
-            <Suspense fallback={<SidebarLinks pathname="" onNavigate={closeMenu} />}>
-              <ActiveSidebarLinks onNavigate={closeMenu} />
+          <aside id="sidebar" className={`sidebar${menuOpen ? " open" : ""}`}>
+            <Link href="/" className="sidebar-brand" onClick={closeMenu}>
+              <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#0a0e17" /><polyline points="4,18 10,18 13,10 16,24 19,14 22,18 28,18" fill="none" stroke="#22d3ee" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <span className="sidebar-brand-name text-lg font-bold">{BRAND.name}</span>
+            </Link>
+            <nav className="sidebar-nav" aria-label="Main">
+              <Suspense fallback={<SidebarLinks pathname="" onNavigate={closeMenu} />}>
+                <ActiveSidebarLinks onNavigate={closeMenu} />
+              </Suspense>
+            </nav>
+            <div className="sidebar-footer">
+              <span className="text-secondary mb-1.5 block text-xs font-semibold">Theme</span>
+              <ThemeSwitcher />
+              <SignOutButton className="nav-item mt-2" />
+              <span className="text-secondary mt-2 block text-[11px] opacity-75">v{BRAND.version}</span>
+            </div>
+          </aside>
+          {menuOpen && <button className="fixed inset-0 z-[90] bg-black/40 lg:hidden" aria-label="Close navigation" onClick={closeMenu} />}
+
+          <GearsStage />
+          <main id="main-content" className="main-content touch-pan-y pb-24 md:pb-0" onPointerDown={onPointerDown} onPointerUp={onPointerUp}
+            onPointerCancel={() => { start.current = null; }}>
+            {banner}
+            {children}
+          </main>
+
+          <nav className="bg-surface/95 border-line fixed inset-x-0 bottom-0 z-[80] grid grid-cols-5 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+            aria-label="Sections">
+            <Suspense fallback={<TabLinks pathname="" menuOpen={menuOpen} onToggleMore={toggleMenu} />}>
+              <ActiveTabLinks menuOpen={menuOpen} onToggleMore={toggleMenu} />
             </Suspense>
           </nav>
-          <div className="sidebar-footer">
-            <span className="text-secondary mb-1.5 block text-xs font-semibold">Theme</span>
-            <ThemeSwitcher />
-            <SignOutButton className="nav-item mt-2" />
-          </div>
-        </aside>
-        {menuOpen && <button className="fixed inset-0 z-[90] bg-black/40 lg:hidden" aria-label="Close navigation" onClick={closeMenu} />}
-
-        <GearsStage />
-        <main id="main-content" className="main-content touch-pan-y pb-24 md:pb-0" onPointerDown={onPointerDown} onPointerUp={onPointerUp}
-          onPointerCancel={() => { start.current = null; }}>
-          {banner}
-          {children}
-        </main>
-
-        <nav className="bg-surface/95 border-line fixed inset-x-0 bottom-0 z-[80] grid grid-cols-5 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
-          aria-label="Sections">
-          <Suspense fallback={<TabLinks pathname="" menuOpen={menuOpen} onToggleMore={toggleMenu} />}>
-            <ActiveTabLinks menuOpen={menuOpen} onToggleMore={toggleMenu} />
-          </Suspense>
-        </nav>
-      </div>
+        </div>
+      </TourProvider>
     </ToastProvider>
   );
 }
@@ -110,11 +114,24 @@ function ActiveTabLinks({ menuOpen, onToggleMore }: { menuOpen: boolean; onToggl
 
 function SidebarLinks({ pathname, onNavigate }: { pathname: string; onNavigate: () => void }) {
   const activeTab = sectionIndex(pathname);
+  const { openTour } = useTour();
   return (
     <>
       {NAV_GROUPS.filter((g) => g.items.length > 0).map((group) => (
         <div key={group.id}>
           <div className="nav-section-label">{group.label}</div>
+          {group.id === "help" && (
+            <button
+              type="button"
+              className="nav-item w-full text-left"
+              onClick={() => {
+                onNavigate();
+                openTour(0);
+              }}
+            >
+              <Icon name="helpCircle" /><span>Quick Tour</span>
+            </button>
+          )}
           {group.items.map((item) => {
             const active = isSectionActive(pathname, item.href);
             const targetTab = PRIMARY_TABS.findIndex((t) => t.href === item.href);

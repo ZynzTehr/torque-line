@@ -2,7 +2,9 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import { GearStyleSwitcher } from "@/components/shell/GearStyleSwitcher";
+import { TourReplayButton } from "@/components/shell/GuidedTour";
 import { SignOutButton } from "@/components/shell/SignOutButton";
+import { ThemeSwitcher } from "@/components/shell/ThemeSwitcher";
 import { AccountClosure } from "@/components/settings/AccountClosure";
 import { ChangePassword } from "@/components/settings/ChangePassword";
 import { ClearFleetData } from "@/components/settings/ClearFleetData";
@@ -11,6 +13,7 @@ import { SampleFleetButton } from "@/components/settings/SampleFleetButton";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { getSessionUser } from "@/lib/auth/server";
+import { BRAND } from "@/lib/brand";
 import { platformRoleOf } from "@/server/adminStore";
 import { requireFleet } from "@/server/fleet";
 import { isFleetEmpty } from "@/server/importStore";
@@ -45,9 +48,20 @@ export default function Page() {
           </div>
         </section>
         <section className="card mt-4 max-w-md" aria-labelledby="appearance-heading">
-          <h3 id="appearance-heading" className="mb-2">Gear style</h3>
-          <p className="text-secondary mb-3 text-sm">The finish of the gears behind every page. Light and dark themes are in the sidebar.</p>
+          <h3 id="appearance-heading" className="mb-2">Appearance &amp; Theme</h3>
+          <p className="text-secondary mb-2 text-sm">Choose dark, light, or match your device automatically.</p>
+          <div className="mb-4 w-fit"><ThemeSwitcher /></div>
+          <h4 className="mb-1 text-sm font-semibold">Gear style</h4>
+          <p className="text-secondary mb-3 text-xs">The finish of the mechanical gears behind every page.</p>
           <GearStyleSwitcher />
+        </section>
+        <section className="card mt-4 max-w-md" aria-labelledby="guides-heading">
+          <h3 id="guides-heading" className="mb-2">Guides &amp; Walkthroughs</h3>
+          <p className="text-secondary mb-3 text-sm">Replay the 6-step overview of Torqueline or revisit the landing animation.</p>
+          <div className="flex flex-wrap gap-2">
+            <TourReplayButton />
+            <Link className="btn btn-secondary" href="/">Play landing intro</Link>
+          </div>
         </section>
         <Suspense fallback={null}>
           <AdminLink />
@@ -64,6 +78,9 @@ export default function Page() {
             <Closure />
           </Suspense>
         </section>
+        <p className="text-secondary mt-6 text-xs">
+          {BRAND.name} v{BRAND.version}
+        </p>
       </div>
     </>
   );
