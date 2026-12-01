@@ -2329,7 +2329,11 @@ html[data-gear-style="stealth"] .gear-keyway {
 .dashboard-app .dashboard-gears-stage.scroll-highlight { opacity: .17 !important; filter: none; }
 .dashboard-app .card, .dashboard-app .stat-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .dashboard-app .btn-primary:hover, .dashboard-app .equipment-card:hover { box-shadow: none; }
-.dashboard-app button:focus-visible, .dashboard-app a:focus-visible, .fleet-register-wrap:focus-visible {
+.dashboard-app button:focus-visible,
+.dashboard-app a:focus-visible,
+.modal button:focus-visible,
+.modal a:focus-visible,
+.fleet-register-wrap:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 3px;
 }
 .workboard-header .header-actions { display: flex; align-items: center; gap: .6rem; }

@@ -225,7 +225,7 @@ export function SuggestIntervals({ equipmentId, existingCount = 0 }: { equipment
               <ul className="flex flex-col gap-2">
                 {items.map((it, i) => (
                   <li key={`${it.name}-${i}`}>
-                    <label className="card flex cursor-pointer items-start gap-3 !p-3">
+                    <label className={`card flex cursor-pointer items-start gap-3 !p-3${it.warnings.length > 0 ? " border-yellow-500/40 bg-yellow-500/5" : ""}`}>
                       <input
                         type="checkbox"
                         className="mt-1"

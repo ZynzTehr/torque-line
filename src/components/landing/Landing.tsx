@@ -82,8 +82,13 @@ export function Landing({
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     timers.current.push(setTimeout(() => setDocked(true), reduced ? 0 : 1500));
     timers.current.push(setTimeout(() => setHeroVisible(true), reduced ? 0 : 2600));
+    const onPageShow = () => setLeaving(false);
+    window.addEventListener("pageshow", onPageShow);
     const pending = timers.current;
-    return () => pending.forEach(clearTimeout);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+      pending.forEach(clearTimeout);
+    };
   }, []);
 
   const navigate = useCallback((href: string) => {
