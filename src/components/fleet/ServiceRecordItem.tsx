@@ -4,6 +4,8 @@ import { useState } from "react";
 import { deleteServiceRecordAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
 import { SwipeRow } from "@/components/ui/SwipeRow";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatCurrency, formatDate } from "@/domain/format";
 import type { BoardEquipment, BoardSchedule } from "@/domain/workboard";
 import { LogServiceSheet, type EditableServiceRecord } from "./LogServiceSheet";
@@ -16,8 +18,8 @@ export function ServiceRecordItem({ record, unit, schedules, children }: {
   record: EditableServiceRecord; unit: BoardEquipment | null; schedules: BoardSchedule[]; children: React.ReactNode;
 }) {
   const [sheet, setSheet] = useState<"edit" | "delete" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
   const actions = [
     ...(unit ? [{ label: "Edit", onSelect: () => setSheet("edit") }] : []),
     { label: "Delete", tone: "danger" as const, onSelect: () => setSheet("delete") },
@@ -41,11 +43,11 @@ export function ServiceRecordItem({ record, unit, schedules, children }: {
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
           <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            setPending(true);
-            const r = await deleteServiceRecordAction(record.id);
-            setPending(false);
-            setError(r.ok ? null : r.message);
+            const r = await run(() => deleteServiceRecordAction(record.id));
             setSheet(null);
+            if (!r) return;
+            if (!r.ok) { setError(r.message); return; }
+            toast(`${record.serviceType} deleted`);
           }}>Delete</button>
         </>}>
         <p className="text-secondary text-sm">

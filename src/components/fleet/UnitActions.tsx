@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { applyDefaultScheduleAction, archiveEquipmentAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
 import { SwipeRow } from "@/components/ui/SwipeRow";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import type { BoardEquipment, BoardSchedule } from "@/domain/workboard";
 import { AddEquipmentSheet, type EditableUnit } from "./AddEquipmentSheet";
 import { LogServiceSheet } from "./LogServiceSheet";
@@ -64,15 +66,15 @@ export function AddEquipmentButton({ label = "Add unit", primary = false }: { la
 }
 
 export function ApplyScheduleButton({ equipmentId }: { equipmentId: string }) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
   return (
     <div className="flex flex-col items-end gap-1">
       <button type="button" className="btn btn-secondary btn-sm" disabled={pending} onClick={async () => {
-        setPending(true);
-        const r = await applyDefaultScheduleAction(equipmentId);
-        setPending(false);
-        if (!r.ok) setError(r.message);
+        const r = await run(() => applyDefaultScheduleAction(equipmentId));
+        if (!r) return;
+        if (!r.ok) { setError(r.message); return; }
+        toast(r.added > 0 ? `Added ${r.added} PM schedule items` : "Starter schedule already in place");
       }}>Set up schedule</button>
       {error && <span role="alert" className="text-danger text-xs">{error}</span>}
     </div>
@@ -83,8 +85,8 @@ export function ApplyScheduleButton({ equipmentId }: { equipmentId: string }) {
 export function UnitManage({ unit }: { unit: EditableUnit }) {
   const router = useRouter();
   const [sheet, setSheet] = useState<"edit" | "remove" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
   return (
     <>
       <div className="flex flex-wrap gap-2">
@@ -97,10 +99,10 @@ export function UnitManage({ unit }: { unit: EditableUnit }) {
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
           <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            setPending(true);
-            const r = await archiveEquipmentAction(unit.id);
-            setPending(false);
+            const r = await run(() => archiveEquipmentAction(unit.id));
+            if (!r) { setSheet(null); return; }
             if (!r.ok) { setError(r.message); setSheet(null); return; }
+            toast(`Unit ${unit.unitNumber} removed`);
             router.push("/equipment");
           }}>Remove unit</button>
         </>}>

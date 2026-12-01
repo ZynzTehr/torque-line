@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { acceptIntervalsAction, lookupIntervalsAction } from "@/app/(app)/ai-actions";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatMileage } from "@/domain/format";
 
 type Item = {
@@ -13,30 +15,31 @@ type Item = {
 /** AI-suggested PM intervals. Nothing is saved until the owner selects items and confirms. */
 export function SuggestIntervals({ equipmentId }: { equipmentId: string }) {
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [message, setMessage] = useState<string | null>(null);
+  const { pending, error: message, setError: setMessage, run } = useAction();
+  const { toast } = useToast();
 
   const load = async () => {
-    setOpen(true); setPending(true); setMessage(null); setItems([]);
-    const r = await lookupIntervalsAction(equipmentId);
-    setPending(false);
+    setOpen(true); setItems([]); setWarnings([]);
+    const r = await run(() => lookupIntervalsAction(equipmentId));
+    if (!r) return;
     if (!r.ok) { setMessage(r.message); return; }
     setItems(r.items as Item[]);
     setWarnings(r.globalWarnings);
     setPicked(new Set(r.items.map((it, i) => (it.warnings.length ? -1 : i)).filter((i) => i >= 0)));
   };
   const save = async () => {
-    setPending(true);
     const chosen = items.filter((_, i) => picked.has(i)).map((it) => ({
       name: it.name, category: it.category, mileageInterval: it.mileageInterval, timeInterval: it.timeInterval,
       description: it.description, sourceDetail: `${it.source}: ${it.source_detail}`.slice(0, 500),
     }));
-    const r = await acceptIntervalsAction(equipmentId, chosen);
-    setPending(false);
-    if (r.ok) { setOpen(false); setItems([]); }
+    const r = await run(() => acceptIntervalsAction(equipmentId, chosen));
+    if (!r) return;
+    if (!r.ok) { setMessage(r.message); return; }
+    toast(r.added > 0 ? `Added ${r.added} interval${r.added === 1 ? "" : "s"} to schedule` : "All selected intervals are already on the schedule");
+    setOpen(false); setItems([]);
   };
 
   return (

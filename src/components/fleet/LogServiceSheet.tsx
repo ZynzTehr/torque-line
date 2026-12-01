@@ -5,6 +5,8 @@ import { attachReceiptAction, logServiceAction, removeAttachmentAction, updateSe
 import { readServiceReceiptAction } from "@/app/(app)/ai-actions";
 import { PhotoButton, ReceiptPreview, useHeldPhoto } from "./PhotoButton";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatCurrency, formatDate, formatMileage } from "@/domain/format";
 import type { BoardEquipment, BoardSchedule } from "@/domain/workboard";
 
@@ -25,12 +27,12 @@ export function LogServiceSheet({ unit, schedules, scheduleId, record, open, onC
   unit: BoardEquipment; schedules: BoardSchedule[]; scheduleId?: string; record?: EditableServiceRecord; open: boolean; onClose: () => void;
 }) {
   const [duplicate, setDuplicate] = useState<{ date: string; serviceType: string; cost: number | null } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
   const { file: receipt, preview, hold: holdReceipt } = useHeldPhoto();
   const [dropExisting, setDropExisting] = useState(false);
   const [savedWithoutReceipt, setSavedWithoutReceipt] = useState(false);
+  const { pending, error, setError, clearError, run } = useAction();
+  const { toast } = useToast();
   const formRef = useRef<HTMLFormElement>(null);
   const editing = record != null;
   const existingReceipt = record?.receiptId && !dropExisting && !receipt ? record.receiptId : null;
@@ -38,7 +40,7 @@ export function LogServiceSheet({ unit, schedules, scheduleId, record, open, onC
   const recordReading = unit.type === "reefer" ? record?.hours : record?.mileage;
 
   const close = () => {
-    setDuplicate(null); setError(null); setAiNote(null); holdReceipt(null);
+    setDuplicate(null); clearError(); setAiNote(null); holdReceipt(null);
     setDropExisting(false); setSavedWithoutReceipt(false); onClose();
   };
 
@@ -56,31 +58,42 @@ export function LogServiceSheet({ unit, schedules, scheduleId, record, open, onC
       confirmDuplicate: duplicate !== null,
     };
     const schedule = (f.get("scheduleId") as string) || undefined;
-    setPending(true);
-    setError(null);
-    const result = editing
-      ? await updateServiceRecordAction(record.id, { ...fields, scheduleId: schedule ?? null })
-      : await logServiceAction({ ...fields, equipmentId: unit.id, scheduleId: schedule });
-    if (!result.ok) {
-      setPending(false);
-      if (result.code === "possible-duplicate") { setDuplicate(result.existing); return; }
-      setError(result.message);
+    const serviceLabel = fields.serviceType
+      || schedules.find((s) => s.id === schedule)?.name
+      || "Service";
+
+    const outcome = await run(async () => {
+      const result = editing
+        ? await updateServiceRecordAction(record.id, { ...fields, scheduleId: schedule ?? null })
+        : await logServiceAction({ ...fields, equipmentId: unit.id, scheduleId: schedule });
+      if (!result.ok) return { result, receiptError: null as string | null };
+
+      let receiptError: string | null = null;
+      if (receipt) {
+        const form = new FormData();
+        form.set("kind", "service_receipt"); form.set("parentId", result.id); form.set("photo", receipt);
+        const saved = await attachReceiptAction(form);
+        if (!saved.ok) receiptError = saved.message;
+      } else if (dropExisting && record?.receiptId) {
+        const removed = await removeAttachmentAction(record.receiptId);
+        if (!removed.ok) receiptError = removed.message;
+      }
+      return { result, receiptError };
+    });
+
+    if (!outcome) return;
+    if (!outcome.result.ok) {
+      if (outcome.result.code === "possible-duplicate") { setDuplicate(outcome.result.existing); return; }
+      setError(outcome.result.message);
       return;
     }
-    let receiptError: string | null = null;
-    if (receipt) {
-      const form = new FormData();
-      form.set("kind", "service_receipt"); form.set("parentId", result.id); form.set("photo", receipt);
-      const saved = await attachReceiptAction(form);
-      if (!saved.ok) receiptError = saved.message;
-    } else if (dropExisting && record?.receiptId) {
-      const removed = await removeAttachmentAction(record.receiptId);
-      if (!removed.ok) receiptError = removed.message;
+    if (!outcome.receiptError) {
+      toast(`${serviceLabel} ${editing ? "updated" : "logged"} for Unit ${unit.unitNumber}`);
+      close();
+      return;
     }
-    setPending(false);
-    if (!receiptError) return close();
     setSavedWithoutReceipt(true);
-    setError(`The service was saved, but the receipt photo wasn't: ${receiptError}`);
+    setError(`The service was saved, but the receipt photo wasn't: ${outcome.receiptError}`);
   }
 
   return (
@@ -95,25 +108,36 @@ export function LogServiceSheet({ unit, schedules, scheduleId, record, open, onC
         </>}>
       <form id="service-form" ref={formRef} onSubmit={submit} className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-2">
-          <PhotoButton label={editing ? "Re-read a receipt photo" : "Fill from receipt photo"} onPhoto={async (photo) => {
-            setError(null);
-            holdReceipt(photo);
-            const form = new FormData();
-            form.set("photo", photo);
-            const r = await readServiceReceiptAction(form);
-            if (!r.ok) { setError(`${r.message} The photo will still be saved with the record.`); return; }
-            const set = (name: string, v: string | number | null) => {
-              const el = formRef.current?.elements.namedItem(name) as HTMLInputElement | null;
-              if (el && v != null && v !== "") el.value = String(v);
-            };
-            set("serviceType", r.serviceType); set("date", r.date); set("cost", r.cost); set("shop", r.shop); set("notes", r.notes);
-            if (unit.type === "tractor") set("reading", r.mileage);
-            setAiNote(`Filled from the receipt (${r.confidence} confidence). Review every field before saving.`);
-          }} />
-          <PhotoButton label="Attach photo only" busyLabel="Preparing photo…" onPhoto={async (photo) => holdReceipt(photo)} />
+          <PhotoButton
+            label={editing ? "Re-read a receipt photo" : "Fill from receipt photo"}
+            onError={setError}
+            onPhoto={async (photo) => {
+              clearError();
+              holdReceipt(photo);
+              const form = new FormData();
+              form.set("photo", photo);
+              const r = await readServiceReceiptAction(form);
+              if (!r.ok) { setError(`${r.message} The photo will still be saved with the record.`); return; }
+              const set = (name: string, v: string | number | null) => {
+                const el = formRef.current?.elements.namedItem(name) as HTMLInputElement | null;
+                if (el && v != null && v !== "") el.value = String(v);
+              };
+              set("serviceType", r.serviceType); set("date", r.date); set("cost", r.cost); set("shop", r.shop); set("notes", r.notes);
+              if (unit.type === "tractor") set("reading", r.mileage);
+              setAiNote(`Filled from the receipt (${r.confidence} confidence). Review every field before saving.`);
+            }}
+          />
+          <PhotoButton label="Attach photo only" busyLabel="Preparing photo…" onError={setError} onPhoto={async (photo) => holdReceipt(photo)} />
         </div>
         {aiNote && <p className="text-secondary text-sm" role="status">{aiNote}</p>}
-        <ReceiptPreview preview={preview} savedId={existingReceipt} onRemove={() => (receipt ? holdReceipt(null) : setDropExisting(true))} />
+        <ReceiptPreview
+          preview={preview}
+          savedId={existingReceipt}
+          onRemove={() => {
+            if (receipt) { holdReceipt(null); setAiNote(null); }
+            else setDropExisting(true);
+          }}
+        />
         <div className="form-group">
           <label className="form-label" htmlFor="svc-schedule">Schedule item</label>
           <select id="svc-schedule" name="scheduleId" className="form-select" defaultValue={record ? record.scheduleId ?? "" : scheduleId ?? ""}>

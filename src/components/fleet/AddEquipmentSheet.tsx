@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { createEquipmentAction, updateEquipmentAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 
 type UnitType = "tractor" | "trailer" | "reefer";
 
@@ -20,8 +22,8 @@ export interface EditableUnit {
 export function AddEquipmentSheet({ open, onClose, existing }: { open: boolean; onClose: () => void; existing?: EditableUnit }) {
   const router = useRouter();
   const [type, setType] = useState<UnitType>(existing?.type ?? "tractor");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -32,18 +34,18 @@ export function AddEquipmentSheet({ open, onClose, existing }: { open: boolean; 
       unitNumber: String(f.get("unitNumber") ?? ""),
       year: text("year"), make: text("make"), model: text("model"), engineSize: text("engineSize"), vin: text("vin"), notes: text("notes"),
     };
-    setPending(true);
-    setError(null);
     if (existing) {
-      const result = await updateEquipmentAction(existing.id, details);
-      setPending(false);
+      const result = await run(() => updateEquipmentAction(existing.id, details));
+      if (!result) return;
       if (!result.ok) { setError(result.message); return; }
+      toast(`Unit ${details.unitNumber} updated`);
       onClose();
       return;
     }
-    const result = await createEquipmentAction({ ...details, type });
-    setPending(false);
+    const result = await run(() => createEquipmentAction({ ...details, type }));
+    if (!result) return;
     if (!result.ok) { setError(result.message); return; }
+    toast(`Unit ${details.unitNumber} added`);
     onClose();
     router.push(`/equipment/${result.id}`);
   }

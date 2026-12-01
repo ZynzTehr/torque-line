@@ -3,20 +3,21 @@
 import { useState } from "react";
 import { refineDiagnosisAction, resolveDiagnosisAction } from "@/app/(app)/ai-actions";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 
 export function RefinePanel({ sessionId, marked, questions }: { sessionId: string; marked: number; questions: string[] }) {
   const [note, setNote] = useState("");
-  const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolution, setResolution] = useState("");
+  const { pending, error: message, setError: setMessage, run } = useAction();
+  const { toast } = useToast();
 
   const refine = async () => {
-    setPending(true);
-    setMessage(null);
-    const r = await refineDiagnosisAction(sessionId, note);
-    setPending(false);
-    if (r.ok) setNote(""); else setMessage(r.message);
+    const r = await run(() => refineDiagnosisAction(sessionId, note));
+    if (!r) return;
+    if (r.ok) { setNote(""); toast("Causes updated"); }
+    else setMessage(r.message);
   };
 
   return (
@@ -38,9 +39,11 @@ export function RefinePanel({ sessionId, marked, questions }: { sessionId: strin
       <Sheet open={resolveOpen} onClose={() => setResolveOpen(false)} title="What fixed it?"
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setResolveOpen(false)}>Cancel</button>
-          <button type="button" className="btn btn-primary" onClick={async () => {
-            const r = await resolveDiagnosisAction(sessionId, resolution);
-            if (r.ok) setResolveOpen(false); else setMessage(r.message);
+          <button type="button" className="btn btn-primary" disabled={pending} onClick={async () => {
+            const r = await run(() => resolveDiagnosisAction(sessionId, resolution));
+            if (!r) return;
+            if (r.ok) { setResolveOpen(false); toast("Diagnosis marked fixed"); }
+            else setMessage(r.message);
           }}>Save</button>
         </>}>
         <label className="form-label" htmlFor="resolution">Fix and notes</label>

@@ -4,6 +4,8 @@ import { useState } from "react";
 import { deleteFuelStopAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
 import { SwipeRow } from "@/components/ui/SwipeRow";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatCurrency, formatDate } from "@/domain/format";
 import { AddFuelStopSheet, type EditableFuelStop } from "./AddFuelStopSheet";
 
@@ -17,8 +19,8 @@ export function FuelStopRow({ stop, total, editable, tractors, reefers, children
   stop: EditableFuelStop; total: number; editable: boolean; tractors: UnitOption[]; reefers: UnitOption[]; children: React.ReactNode;
 }) {
   const [sheet, setSheet] = useState<"edit" | "delete" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
   const label = `Fuel stop ${formatDate(stop.date)}`;
   return (
     <>
@@ -43,11 +45,11 @@ export function FuelStopRow({ stop, total, editable, tractors, reefers, children
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
           <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            setPending(true);
-            const r = await deleteFuelStopAction(stop.id);
-            setPending(false);
-            setError(r.ok ? null : r.message);
+            const r = await run(() => deleteFuelStopAction(stop.id));
             setSheet(null);
+            if (!r) return;
+            if (!r.ok) { setError(r.message); return; }
+            toast("Fuel stop deleted");
           }}>Delete</button>
         </>}>
         <p className="text-secondary text-sm">

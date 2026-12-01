@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { motion, useReducedMotion, type PanInfo } from "motion/react";
+import { motion, useDragControls, useReducedMotion, type PanInfo } from "motion/react";
 import { Icon } from "@/components/Icon";
 import { useMediaQuery } from "./useMediaQuery";
 
@@ -17,14 +17,16 @@ interface SheetProps {
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), a[href]";
 
 /**
- * Dialog on wide screens, bottom sheet on phones. Swipe the sheet down (or tap outside, press
- * Escape, or use the close button) to dismiss. Focus is trapped inside and restored on close.
+ * Dialog on wide screens, bottom sheet on phones. Swipe the sheet header down (or tap outside,
+ * press Escape, or use the close button) to dismiss; the body scrolls independently on touch
+ * screens. Focus is trapped inside and restored on close.
  */
 export function Sheet({ open, onClose, title, children, footer }: SheetProps) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const phone = useMediaQuery("(max-width: 767px)");
   const reduce = useReducedMotion();
+  const dragControls = useDragControls();
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
 
@@ -57,6 +59,12 @@ export function Sheet({ open, onClose, title, children, footer }: SheetProps) {
     if (info.offset.y > 120 || info.velocity.y > 700) onClose();
   };
 
+  const startHeaderDrag = (e: PointerEvent) => {
+    if (!phone) return;
+    if ((e.target as Element).closest("button, a, input, select, textarea")) return;
+    dragControls.start(e);
+  };
+
   return createPortal(
     <div className="modal-overlay max-md:items-end max-md:p-0" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <motion.div
@@ -66,21 +74,26 @@ export function Sheet({ open, onClose, title, children, footer }: SheetProps) {
         aria-labelledby={titleId}
         className="modal max-md:max-h-[92dvh] max-md:max-w-none max-md:rounded-b-none max-md:pb-[env(safe-area-inset-bottom)]"
         drag={phone ? "y" : false}
+        dragControls={dragControls}
+        dragListener={false}
         dragConstraints={{ top: 0, bottom: 0 }}
         dragElastic={{ top: 0, bottom: 0.6 }}
-        dragListener={phone}
         onDragEnd={phone ? onDragEnd : undefined}
         initial={phone && !reduce ? { y: 80, opacity: 0 } : { opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         transition={reduce ? { duration: 0.1 } : { type: "spring", stiffness: 500, damping: 40 }}
       >
-        {phone && <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-white/20" aria-hidden="true" />}
-        <div className="modal-header">
-          <h3 id={titleId}>{title}</h3>
-          <button type="button" className="modal-close" aria-label="Close dialog" onClick={onClose}><Icon name="x" /></button>
+        <div
+          className={phone ? "shrink-0 touch-none select-none" : "shrink-0"}
+          onPointerDown={startHeaderDrag}
+        >
+          {phone && <div className="mx-auto mt-2.5 h-1.5 w-10 rounded-full bg-white/20" aria-hidden="true" />}
+          <div className="modal-header">
+            <h3 id={titleId}>{title}</h3>
+            <button type="button" className="modal-close" aria-label="Close dialog" onClick={onClose}><Icon name="x" /></button>
+          </div>
         </div>
-        {/* Scrolling content must not start a dismiss drag. */}
-        <div className="modal-body" onPointerDownCapture={(e) => e.stopPropagation()}>{children}</div>
+        <div className="modal-body touch-pan-y">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
       </motion.div>
     </div>,

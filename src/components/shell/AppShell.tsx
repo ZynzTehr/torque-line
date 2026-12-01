@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Icon } from "@/components/Icon";
 import { GearsStage } from "@/components/fx/GearsStage";
+import { ToastProvider } from "@/components/ui/Toast";
 import { BRAND } from "@/lib/brand";
 import { classifySwipe, navDirection, SECTIONS, sectionIndex } from "./sections";
 import { SignOutButton } from "./SignOutButton";
@@ -47,6 +48,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   return (
+    <ToastProvider>
     <div id="app" className="dashboard-app">
       <button className="mobile-toggle" aria-label="Open navigation" aria-expanded={menuOpen} aria-controls="sidebar"
         onClick={() => setMenuOpen((v) => !v)}>
@@ -82,6 +84,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Suspense fallback={<TabLinks pathname="" />}><ActiveTabLinks /></Suspense>
       </nav>
     </div>
+    </ToastProvider>
   );
 }
 

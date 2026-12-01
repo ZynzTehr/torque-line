@@ -3,8 +3,10 @@
 import { useState, type FormEvent } from "react";
 import { recordReadingAction } from "@/app/(app)/actions";
 import { readMeterAction } from "@/app/(app)/ai-actions";
-import { PhotoButton } from "./PhotoButton";
+import { PhotoButton, ReceiptPreview, useHeldPhoto } from "./PhotoButton";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatMileage } from "@/domain/format";
 import type { BoardEquipment } from "@/domain/workboard";
 
@@ -16,23 +18,27 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
   const [value, setValue] = useState("");
   const [lower, setLower] = useState<{ current: number; next: number } | null>(null);
   const [note, setNote] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
+  const { preview, hold: holdPhoto } = useHeldPhoto();
+  const { pending, error, setError, clearError, run } = useAction();
+  const { toast } = useToast();
 
-  const reset = () => { setValue(""); setLower(null); setNote(""); setError(null); setAiNote(null); };
+  const reset = () => { setValue(""); setLower(null); setNote(""); clearError(); setAiNote(null); holdPhoto(null); };
   const close = () => { reset(); onClose(); };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setPending(true);
-    setError(null);
-    const result = await recordReadingAction({
-      equipmentId: unit.id, value: Number(value),
+    const numericValue = Number(value);
+    const result = await run(() => recordReadingAction({
+      equipmentId: unit.id, value: numericValue,
       ...(lower ? { confirmLower: true, note } : {}),
-    });
-    setPending(false);
-    if (result.ok) return close();
+    }));
+    if (!result) return;
+    if (result.ok) {
+      toast(`Unit ${unit.unitNumber} updated to ${formatMileage(numericValue)} ${suffix}`);
+      close();
+      return;
+    }
     if (result.code === "needs-confirmation") { setLower({ current: result.current, next: result.next }); return; }
     setError(result.message);
   }
@@ -47,18 +53,30 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
       </>}>
       <form id="reading-form" onSubmit={submit} className="flex flex-col gap-4">
         <p className="text-secondary text-sm">On file: <strong className="text-fg">{current == null ? "No reading yet" : `${formatMileage(current)} ${suffix}`}</strong></p>
-        <PhotoButton label={hours ? "Read hours from photo" : "Read odometer from photo"} onPhoto={async (photo) => {
-          setError(null);
-          const form = new FormData();
-          form.set("equipmentId", unit.id);
-          form.set("photo", photo);
-          const r = await readMeterAction(form);
-          if (!r.ok) { setError(r.message); return; }
-          if (r.value == null) { setAiNote(r.notes || "No meter reading was visible. Enter it manually."); return; }
-          setValue(String(r.value));
-          setLower(null);
-          setAiNote(`Read ${formatMileage(r.value)} ${suffix} (${r.confidence} confidence). Check it against the display before saving.`);
-        }} />
+        <PhotoButton
+          label={hours ? "Read hours from photo" : "Read odometer from photo"}
+          onError={setError}
+          onPhoto={async (photo) => {
+            clearError();
+            holdPhoto(photo);
+            const form = new FormData();
+            form.set("equipmentId", unit.id);
+            form.set("photo", photo);
+            const r = await readMeterAction(form);
+            if (!r.ok) { setError(r.message); return; }
+            if (r.value == null) { setAiNote(r.notes || "No meter reading was visible. Enter it manually."); return; }
+            setValue(String(r.value));
+            setLower(null);
+            setAiNote(`Read ${formatMileage(r.value)} ${suffix} (${r.confidence} confidence). Check it against the display before saving.`);
+          }}
+        />
+        <ReceiptPreview
+          preview={preview}
+          savedId={null}
+          alt="Meter photo"
+          caption="Meter photo"
+          onRemove={() => { holdPhoto(null); setAiNote(null); }}
+        />
         {aiNote && <p className="text-secondary text-sm" role="status">{aiNote}</p>}
         <div className="form-group">
           <label className="form-label" htmlFor="reading-value">{hours ? "Engine hours" : "Odometer"}</label>

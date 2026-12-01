@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { closeAccountAction, deleteAccountAction } from "@/app/(app)/settings/actions";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { Sheet } from "@/components/ui/Sheet";
+import { useAction } from "@/components/ui/useAction";
 import { LOGIN_URL } from "@/lib/auth/routes";
 
 type Step = "close" | "delete" | null;
@@ -26,20 +27,17 @@ export function AccountClosure({ email }: { email: string }) {
   const [open, setOpen] = useState<Step>(null);
   const [typedEmail, setTypedEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, clearError, run: runAction } = useAction();
 
-  const close = () => { if (pending) return; setOpen(null); setTypedEmail(""); setPassword(""); setError(null); };
+  const close = () => { if (pending) return; setOpen(null); setTypedEmail(""); setPassword(""); clearError(); };
   const emailMatches = typedEmail.trim().toLowerCase() === email.toLowerCase();
 
   async function run(action: () => ReturnType<typeof closeAccountAction>, notice: string) {
-    setPending(true);
-    setError(null);
-    const r = await action();
+    const r = await runAction(action);
+    if (!r) return;
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load on purpose, like SignOutButton: no signed-in page may stay in the client router cache
     if (r.ok) return window.location.assign(`${LOGIN_URL}?notice=${notice}`);
     setError(r.message);
-    setPending(false);
   }
 
   function submitDelete(event: FormEvent) {

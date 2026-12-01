@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
 import { animate, motion, useMotionValue, useReducedMotion, useTransform, type PanInfo } from "motion/react";
 import { markCauseAction } from "@/app/(app)/ai-actions";
+import { useAction } from "@/components/ui/useAction";
 
 export interface CauseView {
   id: string; rank: number; name: string; likelihood: "high" | "medium" | "low"; why: string; howToCheck: string;
@@ -19,12 +19,11 @@ export function CauseCard({ cause, disabled }: { cause: CauseView; disabled?: bo
   const x = useMotionValue(0);
   const triedOpacity = useTransform(x, [20, THRESHOLD], [0, 1]);
   const ruleOpacity = useTransform(x, [-THRESHOLD, -20], [1, 0]);
-  const [error, setError] = useState<string | null>(null);
+  const { error, setError, run } = useAction();
 
   const mark = async (status: "tried" | "ruled_out" | "open") => {
-    setError(null);
-    const r = await markCauseAction(cause.id, status);
-    if (!r.ok) setError(r.message);
+    const r = await run(() => markCauseAction(cause.id, status));
+    if (r && !r.ok) setError(r.message);
   };
   const onDragEnd = (_: unknown, info: PanInfo) => {
     const dx = info.offset.x;
