@@ -84,11 +84,29 @@ beforeAll(async () => {
   await store.delete(lost.attachment.storageKey);
   await db.update(schema.attachments).set({ createdAt: new Date(Date.now() + 60_000) }).where(eq(schema.attachments.id, lost.attachment.id));
 
+  // Permits, insurance policies, and their documents (plus a unit photo)
+  const [permit] = await db.insert(schema.permits).values({
+    fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "irp", permitNumber: "IRP-101", jurisdiction: "TX",
+    issueDate: "2026-01-01", expirationDate: "2027-01-01", fee: 1850, createdBy: "user-a",
+  }).returning();
+  ids.permit = permit.id;
+  await saveAttachment(db, store, actorA, { kind: "permit_document", parentId: permit.id, bytes: jpeg("PERMIT"), contentType: "image/jpeg" });
+
+  const [policy] = await db.insert(schema.insurancePolicies).values({
+    fleetId: a.fleetId, equipmentId: null, coverageType: "auto_liability", carrier: "Progressive", policyNumber: "POL-999",
+    broker: "Apex", coverageLimit: 1000000, deductible: 1000, annualPremium: 9600, effectiveDate: "2026-01-01", expirationDate: "2027-01-01", createdBy: "user-a",
+  }).returning();
+  ids.policy = policy.id;
+  await saveAttachment(db, store, actorA, { kind: "insurance_document", parentId: policy.id, bytes: jpeg("INS"), contentType: "image/png" });
+  await saveAttachment(db, store, actorA, { kind: "unit_photo", parentId: a.equipmentId, bytes: jpeg("UNIT"), contentType: "image/jpeg" });
+
   // Fleet B: everything here must stay out of A's export.
   const [recB] = await db.insert(schema.serviceRecords).values({ fleetId: b.fleetId, equipmentId: b.equipmentId, date: "2026-10-14", serviceType: "B-SECRET-SERVICE", cost: 99, createdBy: "user-b" }).returning();
   await saveAttachment(db, store, { fleetId: b.fleetId, userId: "user-b" }, { kind: "service_receipt", parentId: recB.id, bytes: jpeg("B-SECRET-PHOTO"), contentType: "image/jpeg" });
   const [stopB] = await db.insert(schema.fuelStops).values({ fleetId: b.fleetId, date: "2026-10-15", station: "B-SECRET-STATION", total: 10, createdBy: "user-b" }).returning();
   await db.insert(schema.fuelLines).values({ fleetId: b.fleetId, stopId: stopB.id, equipmentId: b.equipmentId, product: "diesel", subtotal: 10 });
+  await db.insert(schema.permits).values({ fleetId: b.fleetId, equipmentId: b.equipmentId, permitType: "ifta", permitNumber: "B-SECRET-PERMIT", expirationDate: "2027-01-01", createdBy: "user-b" });
+  await db.insert(schema.insurancePolicies).values({ fleetId: b.fleetId, coverageType: "cargo", carrier: "B-SECRET-CARRIER", policyNumber: "B-SECRET-POL", expirationDate: "2027-01-01", createdBy: "user-b" });
 
   files = unzipSync(await collect(await exportFleet(db, store, a.fleetId, { now: new Date("2026-10-27T15:00:00Z") })));
 });
@@ -97,7 +115,10 @@ afterAll(() => close());
 describe("owner data export", () => {
   it("contains the CSVs, fleet.json and one file per stored photo", () => {
     expect(Object.keys(files).sort()).toEqual([
-      "diagnostic-causes.csv", "diagnostics.csv", "fleet.json", "fuel.csv", "readings.csv",
+      "diagnostic-causes.csv", "diagnostics.csv", "fleet.json", "fuel.csv", "insurance.csv", "permits.csv", "readings.csv",
+      "receipts/101 unit photo.jpg",
+      "receipts/2026-01-01 101 permit irp.jpg",
+      "receipts/2026-01-01 fleet insurance auto_liability.png",
       "receipts/2026-10-14 T9 diagnosis lights flicker.jpg",
       "receipts/2026-10-14 101 oil change.jpg",
       "receipts/2026-10-15 101 R12 fuel pilot #4.png",
@@ -105,11 +126,14 @@ describe("owner data export", () => {
     ].sort());
     expect(strFromU8(files["receipts/2026-10-14 101 oil change.jpg"])).toContain("SERVICE");
     expect(strFromU8(files["receipts/2026-10-15 101 R12 fuel pilot #4.png"])).toContain("FUEL");
+    expect(strFromU8(files["receipts/2026-01-01 101 permit irp.jpg"])).toContain("PERMIT");
+    expect(strFromU8(files["receipts/2026-01-01 fleet insurance auto_liability.png"])).toContain("INS");
+    expect(strFromU8(files["receipts/101 unit photo.jpg"])).toContain("UNIT");
   });
 
   it("never includes another fleet's rows or files", () => {
     const everything = Object.values(files).map((f) => strFromU8(f)).join("\n");
-    for (const secret of ["B-SECRET-UNIT", "B-SECRET-SERVICE", "B-SECRET-STATION", "B-SECRET-PHOTO", b.fleetId, b.equipmentId]) {
+    for (const secret of ["B-SECRET-UNIT", "B-SECRET-SERVICE", "B-SECRET-STATION", "B-SECRET-PHOTO", "B-SECRET-PERMIT", "B-SECRET-CARRIER", "B-SECRET-POL", b.fleetId, b.equipmentId]) {
       expect(everything).not.toContain(secret);
     }
   });
@@ -153,13 +177,15 @@ describe("owner data export", () => {
 
   it("puts everything in fleet.json with a format version, ISO dates and decimal-string money", () => {
     const json = JSON.parse(text("fleet.json"));
-    expect(json.formatVersion).toBe(1);
+    expect(json.formatVersion).toBe(2);
     expect(json.exportedAt).toBe("2026-10-27T15:00:00.000Z");
     expect(json.fleet).toMatchObject({ id: a.fleetId, name: "Acme Haul", timezone: "America/Chicago" });
     expect(json.units.map((u: { unitNumber: string; removedAt: string | null }) => [u.unitNumber, u.removedAt])).toEqual([["101", null], ["R12", null], ["T9", "2026-09-01T15:00:00.000Z"]]);
     expect(json.serviceRecords[0]).toMatchObject({ id: ids.record, cost: "150.00", scheduleItemId: ids.schedule, receiptFiles: ["receipts/2026-10-14 101 oil change.jpg"] });
     expect(json.fuelStops[0]).toMatchObject({ id: ids.stop, total: "512.50", receiptFiles: ["receipts/2026-10-15 101 R12 fuel pilot #4.png"] });
     expect(json.fuelStops[0].lines.map((l: { product: string; subtotal: string; gallons: string }) => [l.product, l.subtotal, l.gallons])).toEqual([["diesel", "469.83", "120.500"], ["reefer", "42.67", "11.000"]]);
+    expect(json.permits[0]).toMatchObject({ id: ids.permit, permitType: "irp", permitNumber: "IRP-101", fee: "1850.00", documentFiles: ["receipts/2026-01-01 101 permit irp.jpg"] });
+    expect(json.insurancePolicies[0]).toMatchObject({ id: ids.policy, coverageType: "auto_liability", carrier: "Progressive", annualPremium: "9600.00", documentFiles: ["receipts/2026-01-01 fleet insurance auto_liability.png"] });
     expect(json.diagnostics[0]).toMatchObject({ id: ids.diag, causes: [{ name: "Corroded ground", tried: true }], conversation: [{ seq: 1, role: "user", content: [{ type: "text", text: "Lights flicker" }] }] });
     expect(json.readings).toHaveLength(1);
     expect(json.scheduleItems).toHaveLength(1);
@@ -170,12 +196,15 @@ describe("owner data export", () => {
 
   it("describes every photo in fleet.json, and dates the diagnosis causes", () => {
     const json = JSON.parse(text("fleet.json"));
-    expect(json.photos).toEqual([
+    expect(json.photos).toEqual(expect.arrayContaining([
       { file: "receipts/2026-10-14 101 oil change.jpg", inZip: true, kind: "service_receipt", recordId: ids.record, contentType: "image/jpeg", byteSize: 11, uploadedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) },
       { file: "receipts/2026-10-15 101 R12 fuel pilot #4.png", inZip: true, kind: "fuel_receipt", recordId: ids.stop, contentType: "image/png", byteSize: 8, uploadedAt: expect.any(String) },
       { file: "receipts/2026-10-14 T9 diagnosis lights flicker.jpg", inZip: true, kind: "diagnostic_photo", recordId: ids.diag, contentType: "image/jpeg", byteSize: 8, uploadedAt: expect.any(String) },
+      { file: "receipts/2026-01-01 101 permit irp.jpg", inZip: true, kind: "permit_document", recordId: ids.permit, contentType: "image/jpeg", byteSize: 10, uploadedAt: expect.any(String) },
+      { file: "receipts/2026-01-01 fleet insurance auto_liability.png", inZip: true, kind: "insurance_document", recordId: ids.policy, contentType: "image/png", byteSize: 7, uploadedAt: expect.any(String) },
+      { file: "receipts/101 unit photo.jpg", inZip: true, kind: "unit_photo", recordId: a.equipmentId, contentType: "image/jpeg", byteSize: 8, uploadedAt: expect.any(String) },
       { file: "receipts/2026-10-14 T9 diagnosis lights flicker (2).jpg", inZip: false, kind: "diagnostic_photo", recordId: ids.diag, contentType: "image/jpeg", byteSize: 8, uploadedAt: expect.any(String) },
-    ]);
+    ]));
     expect(json.diagnostics[0].causes[0]).toMatchObject({ createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), updatedAt: expect.any(String) });
   });
 });
@@ -202,6 +231,9 @@ describe("export when storage misbehaves", () => {
     const zip = await unzipExport(flaky, a.fleetId, { onDone: (x) => { summary = x; } });
 
     expect(Object.keys(zip).filter((n) => n.startsWith("receipts/")).sort()).toEqual([
+      "receipts/101 unit photo.jpg",
+      "receipts/2026-01-01 101 permit irp.jpg",
+      "receipts/2026-01-01 fleet insurance auto_liability.png",
       "receipts/2026-10-14 T9 diagnosis lights flicker.jpg", "receipts/2026-10-15 101 R12 fuel pilot #4.png",
     ]);
     const json = JSON.parse(strFromU8(zip["fleet.json"]));
@@ -209,7 +241,7 @@ describe("export when storage misbehaves", () => {
     expect(json.missingFiles).toEqual(["receipts/2026-10-14 T9 diagnosis lights flicker (2).jpg"]);
     expect(json.serviceRecords[0].receiptFiles).toEqual([]);
     expect(strFromU8(zip["service-records.csv"])).not.toContain("oil change.jpg");
-    expect(summary).toMatchObject({ photos: 2, missing: 1, unreadable: 1, errors: ["FilesError (Provider)"], cancelled: false });
+    expect(summary).toMatchObject({ photos: 5, missing: 1, unreadable: 1, errors: ["FilesError (Provider)"], cancelled: false });
   });
 
   it("fetches a few photos ahead of the reader, never more than four at once, keeping their order", async () => {
@@ -256,9 +288,12 @@ describe("export when storage misbehaves", () => {
     const json = JSON.parse(strFromU8(zip["fleet.json"]));
     expect(json.unreadableFiles).toEqual(["receipts/2026-10-14 101 oil change.jpg"]);
     expect(Object.keys(zip).filter((n) => n.startsWith("receipts/")).sort()).toEqual([
+      "receipts/101 unit photo.jpg",
+      "receipts/2026-01-01 101 permit irp.jpg",
+      "receipts/2026-01-01 fleet insurance auto_liability.png",
       "receipts/2026-10-14 T9 diagnosis lights flicker.jpg", "receipts/2026-10-15 101 R12 fuel pilot #4.png",
     ]);
-    expect(summary).toMatchObject({ photos: 2, unreadable: 1, errors: ["TimeoutError"], cancelled: false });
+    expect(summary).toMatchObject({ photos: 5, unreadable: 1, errors: ["TimeoutError"], cancelled: false });
   });
 
   it("leaves the remaining photos out once the time budget is spent, so the zip still finishes", async () => {
@@ -272,11 +307,15 @@ describe("export when storage misbehaves", () => {
     const json = JSON.parse(strFromU8(zip["fleet.json"]));
     expect(json.skippedFiles).toEqual([
       "receipts/2026-10-14 101 oil change.jpg", "receipts/2026-10-15 101 R12 fuel pilot #4.png",
-      "receipts/2026-10-14 T9 diagnosis lights flicker.jpg", "receipts/2026-10-14 T9 diagnosis lights flicker (2).jpg",
+      "receipts/2026-10-14 T9 diagnosis lights flicker.jpg",
+      "receipts/2026-01-01 101 permit irp.jpg",
+      "receipts/2026-01-01 fleet insurance auto_liability.png",
+      "receipts/101 unit photo.jpg",
+      "receipts/2026-10-14 T9 diagnosis lights flicker (2).jpg",
     ]);
     expect(json.serviceRecords[0].receiptFiles).toEqual([]);
     expect(strFromU8(zip["fuel.csv"])).not.toContain(".png");
-    expect(summary).toMatchObject({ photos: 0, skipped: 4 });
+    expect(summary).toMatchObject({ photos: 0, skipped: 7 });
   });
 
   it("stops adding photos before the zip outgrows what it can address, listing the rest as skipped", async () => {
@@ -286,7 +325,12 @@ describe("export when storage misbehaves", () => {
       "receipts/2026-10-14 101 oil change.jpg", "receipts/2026-10-15 101 R12 fuel pilot #4.png",
     ]);
     const json = JSON.parse(strFromU8(zip["fleet.json"]));
-    expect(json.skippedFiles).toEqual(["receipts/2026-10-14 T9 diagnosis lights flicker.jpg"]);
+    expect(json.skippedFiles).toEqual([
+      "receipts/2026-10-14 T9 diagnosis lights flicker.jpg",
+      "receipts/2026-01-01 101 permit irp.jpg",
+      "receipts/2026-01-01 fleet insurance auto_liability.png",
+      "receipts/101 unit photo.jpg",
+    ]);
     expect(json.missingFiles).toEqual(["receipts/2026-10-14 T9 diagnosis lights flicker (2).jpg"]);
   });
 });

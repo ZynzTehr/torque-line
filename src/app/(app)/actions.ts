@@ -71,9 +71,9 @@ export async function deleteServiceRecordAction(id: string) {
   });
 }
 
-const RECEIPT_KINDS = ["service_receipt", "fuel_receipt"] as const;
+const RECEIPT_KINDS = ["service_receipt", "fuel_receipt", "permit_document", "insurance_document", "unit_photo"] as const;
 
-/** Save a receipt photo on a service record or fuel stop, replacing the one it had. */
+/** Save a photo on a service record, fuel stop, permit, insurance policy, or unit, replacing any previous one. */
 export async function attachReceiptAction(form: FormData) {
   return withFleet(async (actor) => {
     const kind = RECEIPT_KINDS.find((k) => k === form.get("kind"));

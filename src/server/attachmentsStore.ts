@@ -16,7 +16,10 @@ const PARENT = {
   diagnostic_photo: schema.diagnosticSessions,
   service_receipt: schema.serviceRecords,
   fuel_receipt: schema.fuelStops,
-} as const;
+  permit_document: schema.permits,
+  insurance_document: schema.insurancePolicies,
+  unit_photo: schema.equipment,
+} as const satisfies Record<AttachmentKind, unknown>;
 
 async function parentBelongsToFleet(db: AppDb, kind: AttachmentKind, parentId: string, fleetId: string) {
   if (!isUuid(parentId)) return false;

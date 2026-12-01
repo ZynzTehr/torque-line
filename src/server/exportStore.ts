@@ -6,7 +6,7 @@ import type { AppDb } from "./fleetStore";
 import type { ObjectStore } from "./objectStore";
 
 /** Bump when fleet.json changes shape in a way a reader would notice. */
-export const EXPORT_FORMAT_VERSION = 1;
+export const EXPORT_FORMAT_VERSION = 2;
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const byUnitNumber = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
@@ -17,7 +17,7 @@ const byUnitNumber = new Intl.Collator("en", { numeric: true, sensitivity: "base
  */
 async function loadFleet(db: AppDb, fleetId: string) {
   const s = schema;
-  const [[fleet], units, readings, schedules, records, stops, lines, sessions, causes, turns, attachments] = await db.transaction((tx) => Promise.all([
+  const [[fleet], units, readings, schedules, records, stops, lines, sessions, causes, turns, permits, policies, attachments] = await db.transaction((tx) => Promise.all([
     tx.select().from(s.fleets).where(eq(s.fleets.id, fleetId)),
     tx.select().from(s.equipment).where(eq(s.equipment.fleetId, fleetId)),
     tx.select().from(s.readings).where(eq(s.readings.fleetId, fleetId)).orderBy(asc(s.readings.observedAt), asc(s.readings.createdAt)),
@@ -28,11 +28,13 @@ async function loadFleet(db: AppDb, fleetId: string) {
     tx.select().from(s.diagnosticSessions).where(eq(s.diagnosticSessions.fleetId, fleetId)).orderBy(asc(s.diagnosticSessions.createdAt)),
     tx.select().from(s.diagnosticCauses).where(eq(s.diagnosticCauses.fleetId, fleetId)).orderBy(asc(s.diagnosticCauses.rank)),
     tx.select().from(s.diagnosticTurns).where(eq(s.diagnosticTurns.fleetId, fleetId)).orderBy(asc(s.diagnosticTurns.seq)),
+    tx.select().from(s.permits).where(eq(s.permits.fleetId, fleetId)).orderBy(asc(s.permits.createdAt)),
+    tx.select().from(s.insurancePolicies).where(eq(s.insurancePolicies.fleetId, fleetId)).orderBy(asc(s.insurancePolicies.createdAt)),
     tx.select().from(s.attachments).where(eq(s.attachments.fleetId, fleetId)).orderBy(asc(s.attachments.createdAt), asc(s.attachments.id)),
   ]), { isolationLevel: "repeatable read", accessMode: "read only" });
   if (!fleet) throw new Error("Export requested for a fleet that does not exist");
   units.sort((x, y) => Number(!!x.archivedAt) - Number(!!y.archivedAt) || byUnitNumber(x.unitNumber, y.unitNumber));
-  return { fleet, units, readings, schedules, records, stops, lines, sessions, causes, turns, attachments };
+  return { fleet, units, readings, schedules, records, stops, lines, sessions, causes, turns, permits, policies, attachments };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadFleet>>;
@@ -44,20 +46,45 @@ function namePhotos(d: Loaded): Photo[] {
   const records = new Map(d.records.map((r) => [r.id, r]));
   const stops = new Map(d.stops.map((s) => [s.id, s]));
   const sessions = new Map(d.sessions.map((s) => [s.id, s]));
+  const permits = new Map(d.permits.map((p) => [p.id, p]));
+  const policies = new Map(d.policies.map((p) => [p.id, p]));
   const names = d.attachments.map((a) => {
     const base = { contentType: a.contentType };
-    if (a.kind === "service_receipt") {
-      const r = records.get(a.parentId);
-      return photoName({ ...base, date: r?.date ?? "", units: r ? [unitNo.get(r.equipmentId) ?? ""] : [], label: r?.serviceType ?? "service" });
+    switch (a.kind) {
+      case "service_receipt": {
+        const r = records.get(a.parentId);
+        return photoName({ ...base, date: r?.date ?? "", units: r ? [unitNo.get(r.equipmentId) ?? ""] : [], label: r?.serviceType ?? "service" });
+      }
+      case "fuel_receipt": {
+        const s = stops.get(a.parentId);
+        const units = [...new Set(d.lines.filter((l) => l.stopId === a.parentId).map((l) => unitNo.get(l.equipmentId) ?? ""))];
+        return photoName({ ...base, date: s?.date ?? "", units, label: `fuel ${s?.station ?? ""}` });
+      }
+      case "diagnostic_photo": {
+        const s = sessions.get(a.parentId);
+        return photoName({ ...base, date: s ? dateInZone(s.createdAt, d.fleet.timezone) : "", units: s ? [unitNo.get(s.equipmentId) ?? ""] : [],
+          label: `diagnosis ${(s?.symptom ?? "").slice(0, 40)}` });
+      }
+      case "permit_document": {
+        const p = permits.get(a.parentId);
+        return photoName({ ...base, date: p?.issueDate ?? p?.expirationDate ?? "", units: p ? [unitNo.get(p.equipmentId) ?? ""] : [],
+          label: `permit ${p?.permitType ?? ""}` });
+      }
+      case "insurance_document": {
+        const p = policies.get(a.parentId);
+        return photoName({ ...base, date: p?.effectiveDate ?? p?.expirationDate ?? "",
+          units: p?.equipmentId ? [unitNo.get(p.equipmentId) ?? ""] : ["fleet"],
+          label: `insurance ${p?.coverageType ?? ""}` });
+      }
+      case "unit_photo": {
+        const num = unitNo.get(a.parentId);
+        return photoName({ ...base, date: "", units: num ? [num] : [], label: "unit photo" });
+      }
+      default: {
+        const _exhaustive: never = a.kind;
+        throw new Error(`Unhandled attachment kind: ${String(_exhaustive)}`);
+      }
     }
-    if (a.kind === "fuel_receipt") {
-      const s = stops.get(a.parentId);
-      const units = [...new Set(d.lines.filter((l) => l.stopId === a.parentId).map((l) => unitNo.get(l.equipmentId) ?? ""))];
-      return photoName({ ...base, date: s?.date ?? "", units, label: `fuel ${s?.station ?? ""}` });
-    }
-    const s = sessions.get(a.parentId);
-    return photoName({ ...base, date: s ? dateInZone(s.createdAt, d.fleet.timezone) : "", units: s ? [unitNo.get(s.equipmentId) ?? ""] : [],
-      label: `diagnosis ${(s?.symptom ?? "").slice(0, 40)}` });
   });
   return uniqueNames(names).map((name, i) => ({ path: `receipts/${name}`, attachment: d.attachments[i] }));
 }
@@ -115,6 +142,17 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
     ["cause_id", "session_id", "rank", "name", "likelihood", "why", "how_to_check", "cost_tier", "safety_critical", "needs_shop", "tried", "ruled_out"],
     d.causes.map((c) => [c.id, c.sessionId, c.rank, c.name, c.likelihood, c.why, c.howToCheck, c.costTier, c.safetyCritical, c.needsShop, c.tried, c.ruledOut]),
   );
+  const permitsCsv = csv(
+    ["permit_id", "unit_id", "unit_number", "permit_type", "permit_number", "jurisdiction", "issue_date", "expiration_date", "permanent", "fee", "notes", "renewed_from_id", "document_files", "created_at"],
+    d.permits.map((p) => [p.id, p.equipmentId, unitNo.get(p.equipmentId), p.permitType, p.permitNumber, p.jurisdiction, p.issueDate, p.expirationDate,
+      p.permanent, money(p.fee), p.notes, p.renewedFromId, photos(p.id).join("; "), iso(p.createdAt)]),
+  );
+  const insuranceCsv = csv(
+    ["policy_id", "unit_id", "unit_number", "scope", "coverage_type", "carrier", "policy_number", "broker", "coverage_limit", "deductible", "annual_premium", "effective_date", "expiration_date", "notes", "renewed_from_id", "document_files", "created_at"],
+    d.policies.map((p) => [p.id, p.equipmentId, p.equipmentId ? unitNo.get(p.equipmentId) : null, p.equipmentId ? "unit" : "fleet", p.coverageType,
+      p.carrier, p.policyNumber, p.broker, money(p.coverageLimit), money(p.deductible), money(p.annualPremium), p.effectiveDate, p.expirationDate,
+      p.notes, p.renewedFromId, photos(p.id).join("; "), iso(p.createdAt)]),
+  );
 
   const json = {
     formatVersion: EXPORT_FORMAT_VERSION,
@@ -126,7 +164,7 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
     units: d.units.map((u) => ({
       id: u.id, unitNumber: u.unitNumber, type: u.type, year: u.year, make: u.make, model: u.model, engine: u.engineSize, vin: u.vin,
       odometer: u.currentMileage, hours: u.currentHours, readingUpdatedAt: iso(u.readingUpdatedAt), notes: u.notes,
-      removedAt: iso(u.archivedAt), createdAt: iso(u.createdAt), updatedAt: iso(u.updatedAt),
+      photoFiles: photos(u.id), removedAt: iso(u.archivedAt), createdAt: iso(u.createdAt), updatedAt: iso(u.updatedAt),
     })),
     readings: d.readings.map((r) => ({
       id: r.id, unitId: r.equipmentId, meter: r.kind, value: r.value, observedAt: iso(r.observedAt), source: r.source,
@@ -149,6 +187,17 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
       })),
       createdAt: iso(s.createdAt), updatedAt: iso(s.updatedAt),
     })),
+    permits: d.permits.map((p) => ({
+      id: p.id, unitId: p.equipmentId, permitType: p.permitType, permitNumber: p.permitNumber, jurisdiction: p.jurisdiction,
+      issueDate: p.issueDate, expirationDate: p.expirationDate, permanent: p.permanent, fee: money(p.fee), notes: p.notes,
+      renewedFromId: p.renewedFromId, documentFiles: photos(p.id), createdAt: iso(p.createdAt), updatedAt: iso(p.updatedAt),
+    })),
+    insurancePolicies: d.policies.map((p) => ({
+      id: p.id, unitId: p.equipmentId, coverageType: p.coverageType, carrier: p.carrier, policyNumber: p.policyNumber, broker: p.broker,
+      coverageLimit: money(p.coverageLimit), deductible: money(p.deductible), annualPremium: money(p.annualPremium),
+      effectiveDate: p.effectiveDate, expirationDate: p.expirationDate, notes: p.notes, renewedFromId: p.renewedFromId,
+      documentFiles: photos(p.id), createdAt: iso(p.createdAt), updatedAt: iso(p.updatedAt),
+    })),
     diagnostics: d.sessions.map((s) => ({
       id: s.id, unitId: s.equipmentId, symptom: s.symptom, status: s.status, resolutionNote: s.resolutionNote, serviceRecordId: s.serviceRecordId,
       photoFiles: photos(s.id), createdAt: iso(s.createdAt), updatedAt: iso(s.updatedAt),
@@ -169,6 +218,7 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
 
   return [
     ["units.csv", units], ["service-records.csv", service], ["fuel.csv", fuel], ["readings.csv", readings], ["schedule.csv", schedule],
+    ["permits.csv", permitsCsv], ["insurance.csv", insuranceCsv],
     ["diagnostics.csv", diagnostics], ["diagnostic-causes.csv", causes], ["fleet.json", JSON.stringify(json, null, 2)],
   ];
 }

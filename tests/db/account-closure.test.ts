@@ -336,6 +336,8 @@ describe("a fleet with another owner", () => {
     await db.execute(neonUser(max));
     await db.insert(schema.memberships).values({ fleetId, userId: max.id, role: "owner" });
     await db.insert(schema.serviceRecords).values({ fleetId, equipmentId, date: "2026-05-01", serviceType: "Valve Adjustment", createdBy: lee.id });
+    await db.insert(schema.permits).values({ fleetId, equipmentId, permitType: "irp", permitNumber: "IRP-S1", expirationDate: "2027-01-01", createdBy: lee.id });
+    await db.insert(schema.insurancePolicies).values({ fleetId, coverageType: "auto_liability", carrier: "Progressive", policyNumber: "POL-S1", expirationDate: "2027-01-01", createdBy: lee.id });
     const before = await anonCounts();
 
     await scheduleAccountDeletion(db, lee.id);

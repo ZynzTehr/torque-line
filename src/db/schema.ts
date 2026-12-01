@@ -6,7 +6,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgEnum, pgTable, smallint, text,
-  timestamp, unique, uniqueIndex, uuid,
+  timestamp, unique, uniqueIndex, uuid, type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { PLATFORM_ROLES } from "../domain/adminPermissions";
 
@@ -28,7 +28,10 @@ export const likelihood = pgEnum("likelihood", ["high", "medium", "low"]);
 export const costTier = pgEnum("cost_tier", ["free", "low", "medium", "high"]);
 export const fleetStatus = pgEnum("fleet_status", ["active", "inactive"]);
 export const platformRole = pgEnum("platform_role", PLATFORM_ROLES);
-export const attachmentKind = pgEnum("attachment_kind", ["diagnostic_photo", "service_receipt", "fuel_receipt"]);
+export const attachmentKind = pgEnum("attachment_kind", [
+  "diagnostic_photo", "service_receipt", "fuel_receipt",
+  "permit_document", "insurance_document", "unit_photo",
+]);
 
 /** MVP invariant: a user owns at most one fleet (unique owner). Multi-fleet access comes later through memberships. */
 export const fleets = pgTable("fleets", {
@@ -46,6 +49,8 @@ export const fleets = pgTable("fleets", {
   statusNote: text("status_note"),
   statusChangedAt: timestamp("status_changed_at", { withTimezone: true }),
   statusChangedBy: text("status_changed_by"),
+  /** Set when the built-in sample fleet is loaded into this account; cleared when sample data is wiped. */
+  sampleLoadedAt: timestamp("sample_loaded_at", { withTimezone: true }),
 });
 
 /**
@@ -64,6 +69,7 @@ export const memberships = pgTable("memberships", {
   fleetId: uuid("fleet_id").notNull().references(() => fleets.id, { onDelete: "cascade" }),
   userId: text("user_id").notNull(),
   role: memberRole("role").notNull().default("owner"),
+  tourSeenAt: timestamp("tour_seen_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [
   unique("memberships_fleet_user").on(t.fleetId, t.userId),
@@ -258,6 +264,67 @@ export const aiUsage = pgTable("ai_usage", {
   day: date("day").notNull(),
   requests: integer("requests").notNull().default(0),
 }, (t) => [unique("ai_usage_fleet_day").on(t.fleetId, t.day)]);
+
+/**
+ * Operating permits, registrations, and tax credentials attached to a specific unit.
+ * permit_type is validated in domain/permits.ts (not a DB enum) so adding new types needs no migration.
+ */
+export const permits = pgTable("permits", {
+  id: id(),
+  fleetId: uuid("fleet_id").notNull(),
+  equipmentId: uuid("equipment_id").notNull(),
+  permitType: text("permit_type").notNull(),
+  permitNumber: text("permit_number").notNull(),
+  jurisdiction: text("jurisdiction"),
+  issueDate: date("issue_date"),
+  expirationDate: date("expiration_date"),
+  permanent: boolean("permanent").notNull().default(false),
+  fee: money("fee"),
+  notes: text("notes"),
+  renewedFromId: uuid("renewed_from_id").references((): AnyPgColumn => permits.id, { onDelete: "set null" }),
+  createdBy: text("created_by").notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [
+  tenantEquipmentFk("permits_equipment_fk", t.fleetId, t.equipmentId),
+  index("permits_fleet_equipment").on(t.fleetId, t.equipmentId),
+  index("permits_fleet_expiration").on(t.fleetId, t.expirationDate),
+  check("permits_fee_nonneg", sql`coalesce(${t.fee}, 0) >= 0`),
+  check("permits_expiration_check", sql`(${t.permanent} and ${t.expirationDate} is null) or (not ${t.permanent} and ${t.expirationDate} is not null)`),
+  check("permits_date_order", sql`${t.issueDate} is null or ${t.expirationDate} is null or ${t.expirationDate} >= ${t.issueDate}`),
+  check("permits_no_self_renew", sql`${t.renewedFromId} is null or ${t.renewedFromId} <> ${t.id}`),
+]);
+
+/**
+ * Commercial trucking insurance policies. NULL equipment_id means a fleet-wide master policy;
+ * a set equipment_id is a unit-specific policy or rider. coverage_type is validated in domain/insurance.ts.
+ */
+export const insurancePolicies = pgTable("insurance_policies", {
+  id: id(),
+  fleetId: uuid("fleet_id").notNull().references(() => fleets.id, { onDelete: "cascade" }),
+  equipmentId: uuid("equipment_id"),
+  coverageType: text("coverage_type").notNull(),
+  carrier: text("carrier").notNull(),
+  policyNumber: text("policy_number").notNull(),
+  broker: text("broker"),
+  coverageLimit: money("coverage_limit"),
+  deductible: money("deductible"),
+  annualPremium: money("annual_premium"),
+  effectiveDate: date("effective_date"),
+  expirationDate: date("expiration_date").notNull(),
+  notes: text("notes"),
+  renewedFromId: uuid("renewed_from_id").references((): AnyPgColumn => insurancePolicies.id, { onDelete: "set null" }),
+  createdBy: text("created_by").notNull(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [
+  tenantEquipmentFk("insurance_equipment_fk", t.fleetId, t.equipmentId),
+  index("insurance_fleet_equipment").on(t.fleetId, t.equipmentId),
+  index("insurance_fleet_expiration").on(t.fleetId, t.expirationDate),
+  check("insurance_amounts_nonneg", sql`coalesce(${t.coverageLimit}, 0) >= 0 and coalesce(${t.deductible}, 0) >= 0 and coalesce(${t.annualPremium}, 0) >= 0`),
+  check("insurance_date_order", sql`${t.effectiveDate} is null or ${t.expirationDate} >= ${t.effectiveDate}`),
+  check("insurance_no_self_renew", sql`${t.renewedFromId} is null or ${t.renewedFromId} <> ${t.id}`),
+]);
 
 /**
  * Files in the private `attachments` bucket. The parent is polymorphic (diagnostic session, service
