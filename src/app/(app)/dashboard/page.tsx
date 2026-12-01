@@ -118,7 +118,10 @@ async function Workboard() {
               <span className={`attention-marker ${status === "overdue" ? "is-overdue" : status === "due-soon" ? "is-due" : ""}`} aria-hidden="true" />
               <Link className="unit-link" href={`/equipment/${eq.id}`}>Unit {eq.unitNumber}</Link>
               <div className="attention-description max-md:col-start-2">
-                <strong>{schedule.name}</strong>
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong>{schedule.name}</strong>
+                  <span className="badge badge-neutral text-[11px]">{schedule.category}</span>
+                </div>
                 <span className={status === "overdue" ? "text-red" : "text-secondary"}>{reason}</span>
               </div>
               <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedules} scheduleId={schedule.id} show={["service"]} /></div>

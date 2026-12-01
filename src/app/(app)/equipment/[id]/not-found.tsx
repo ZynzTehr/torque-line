@@ -5,7 +5,7 @@ export default function UnitNotFound() {
     <div className="page-body">
       <section className="workboard-welcome max-w-lg">
         <span className="section-eyebrow">Equipment</span>
-        <h3>Unit not found</h3>
+        <h2>Unit not found</h2>
         <p>
           That unit doesn&apos;t exist in this fleet, or it was already removed. Check the equipment list for active units.
         </p>

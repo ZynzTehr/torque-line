@@ -10,6 +10,19 @@ import { useAction } from "@/components/ui/useAction";
 import { formatMileage } from "@/domain/format";
 import type { BoardEquipment } from "@/domain/workboard";
 
+type Confidence = "high" | "medium" | "low";
+const CONFIDENCE_BADGE: Record<Confidence, string> = {
+  high: "badge-green",
+  medium: "badge-yellow",
+  low: "badge-red",
+};
+
+interface AiReadingResult {
+  value: number | null;
+  confidence: Confidence;
+  notes: string;
+}
+
 /** Enter a meter reading. A lower value is never saved without an explicit, explained confirmation. */
 export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; open: boolean; onClose: () => void }) {
   const hours = unit.type === "reefer";
@@ -18,12 +31,12 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
   const [value, setValue] = useState("");
   const [lower, setLower] = useState<{ current: number; next: number } | null>(null);
   const [note, setNote] = useState("");
-  const [aiNote, setAiNote] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiReadingResult | null>(null);
   const { preview, hold: holdPhoto } = useHeldPhoto();
   const { pending, error, setError, clearError, run } = useAction();
   const { toast } = useToast();
 
-  const reset = () => { setValue(""); setLower(null); setNote(""); clearError(); setAiNote(null); holdPhoto(null); };
+  const reset = () => { setValue(""); setLower(null); setNote(""); clearError(); setAiResult(null); holdPhoto(null); };
   const close = () => { reset(); onClose(); };
 
   async function submit(e: FormEvent) {
@@ -63,16 +76,18 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
           onError={setError}
           onPhoto={async (photo) => {
             clearError();
+            setAiResult(null);
             holdPhoto(photo);
             const form = new FormData();
             form.set("equipmentId", unit.id);
             form.set("photo", photo);
             const r = await readMeterAction(form);
             if (!r.ok) { setError(r.message); return; }
-            if (r.value == null) { setAiNote(r.notes || "No meter reading was visible. Enter it manually."); return; }
-            setValue(String(r.value));
-            setLower(null);
-            setAiNote(`Read ${formatMileage(r.value)} ${suffix} (${r.confidence} confidence). Check it against the display before saving.`);
+            setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
+            if (r.value != null) {
+              setValue(String(r.value));
+              setLower(null);
+            }
           }}
         />
         <ReceiptPreview
@@ -80,9 +95,33 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
           savedId={null}
           alt="Meter photo"
           caption="Meter photo"
-          onRemove={() => { holdPhoto(null); setAiNote(null); }}
+          onRemove={() => { holdPhoto(null); setAiResult(null); clearError(); }}
         />
-        {aiNote && <p className="text-secondary text-sm" role="status">{aiNote}</p>}
+        {aiResult && (
+          <div
+            role="status"
+            className={aiResult.confidence === "low" || aiResult.value == null
+              ? "alert-item alert-item-yellow flex-col items-start gap-1 text-sm"
+              : "rounded border border-line bg-surface-muted px-3 py-2 text-sm"}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {aiResult.value != null ? (
+                <strong>Read {formatMileage(aiResult.value)} {suffix}</strong>
+              ) : (
+                <strong>No meter reading detected</strong>
+              )}
+              <span className={`badge ${CONFIDENCE_BADGE[aiResult.confidence]}`}>
+                {aiResult.confidence} confidence
+              </span>
+            </div>
+            {aiResult.notes && <p className="text-secondary text-xs">{aiResult.notes}</p>}
+            <p className="text-secondary text-xs">
+              {aiResult.value != null
+                ? "Check this against the display before saving."
+                : "Enter the reading manually below or try a clearer photo."}
+            </p>
+          </div>
+        )}
         <div className="form-group">
           <label className="form-label" htmlFor="reading-value">{hours ? "Engine hours" : "Odometer"}</label>
           <input id="reading-value" className="form-input font-mono" inputMode="numeric" pattern="[0-9]*" required

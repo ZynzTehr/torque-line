@@ -28,12 +28,16 @@ export const metadata: Metadata = { title: "Unit" };
 
 export default function UnitPage({ params }: PageProps<"/equipment/[id]">) {
   return (
-    <div className="page-body">
-      <Link href="/equipment" className="text-secondary mb-3 inline-block text-sm">← All equipment</Link>
-      <Suspense fallback={<p className="text-secondary">Loading unit…</p>}>
-        <UnitDetail params={params} />
-      </Suspense>
-    </div>
+    <>
+      <header className="page-header">
+        <Link href="/equipment" className="text-secondary text-sm hover:text-fg">← All equipment</Link>
+      </header>
+      <div className="page-body">
+        <Suspense fallback={<p className="text-secondary">Loading unit…</p>}>
+          <UnitDetail params={params} />
+        </Suspense>
+      </div>
+    </>
   );
 }
 

@@ -15,10 +15,14 @@ export const metadata: Metadata = { title: "Diagnosis" };
 
 export default function DiagnosisPage(props: PageProps<"/diagnostics/[id]">) {
   return (
-    <div className="page-body flex max-w-3xl flex-col gap-5">
-      <Link href="/diagnostics" className="text-secondary text-sm">← All diagnoses</Link>
-      <Suspense fallback={<p className="text-secondary">Loading diagnosis…</p>}><Diagnosis {...props} /></Suspense>
-    </div>
+    <>
+      <header className="page-header">
+        <Link href="/diagnostics" className="text-secondary text-sm hover:text-fg">← All diagnoses</Link>
+      </header>
+      <div className="page-body flex max-w-3xl flex-col gap-5">
+        <Suspense fallback={<p className="text-secondary">Loading diagnosis…</p>}><Diagnosis {...props} /></Suspense>
+      </div>
+    </>
   );
 }
 

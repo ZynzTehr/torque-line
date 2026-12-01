@@ -24,9 +24,14 @@ const serviceInput = z.object({
 });
 export type ServiceInput = z.input<typeof serviceInput>;
 
+export type DuplicateServiceSummary = Pick<
+  ServiceRecordRow,
+  "id" | "scheduleId" | "date" | "serviceType" | "mileage" | "hours" | "cost" | "shop" | "notes"
+>;
+
 export type LogServiceResult =
   | { ok: true; record: ServiceRecordRow }
-  | { ok: false; code: "possible-duplicate"; existing: Pick<ServiceRecordRow, "id" | "date" | "serviceType" | "cost"> }
+  | { ok: false; code: "possible-duplicate"; existing: DuplicateServiceSummary }
   | Failure;
 
 export async function listServiceRecords(db: AppDb, fleetId: string, equipmentId: string): Promise<ServiceRecordRow[]> {
@@ -63,7 +68,23 @@ export async function logService(db: AppDb, actor: Actor, input: ServiceInput): 
 
   if (!d.confirmDuplicate) {
     const similar = findSimilarServiceRecord({ equipmentId: unit.id, date: d.date, serviceType }, await listServiceRecords(db, actor.fleetId, unit.id));
-    if (similar) return { ok: false, code: "possible-duplicate", existing: { id: similar.id, date: similar.date, serviceType: similar.serviceType, cost: similar.cost } };
+    if (similar) {
+      return {
+        ok: false,
+        code: "possible-duplicate",
+        existing: {
+          id: similar.id,
+          scheduleId: similar.scheduleId,
+          date: similar.date,
+          serviceType: similar.serviceType,
+          mileage: similar.mileage,
+          hours: similar.hours,
+          cost: similar.cost,
+          shop: similar.shop,
+          notes: similar.notes,
+        },
+      };
+    }
   }
 
   const isReefer = unit.type === "reefer";
@@ -171,7 +192,23 @@ export async function updateServiceRecord(db: AppDb, actor: Actor, id: string, i
 
   if (!d.confirmDuplicate) {
     const similar = findSimilarServiceRecord({ id, equipmentId: unit.id, date: d.date, serviceType }, await listServiceRecords(db, actor.fleetId, unit.id));
-    if (similar) return { ok: false, code: "possible-duplicate", existing: { id: similar.id, date: similar.date, serviceType: similar.serviceType, cost: similar.cost } };
+    if (similar) {
+      return {
+        ok: false,
+        code: "possible-duplicate",
+        existing: {
+          id: similar.id,
+          scheduleId: similar.scheduleId,
+          date: similar.date,
+          serviceType: similar.serviceType,
+          mileage: similar.mileage,
+          hours: similar.hours,
+          cost: similar.cost,
+          shop: similar.shop,
+          notes: similar.notes,
+        },
+      };
+    }
   }
 
   const isReefer = unit.type === "reefer";
