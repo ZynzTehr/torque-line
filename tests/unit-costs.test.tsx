@@ -10,12 +10,20 @@ const entry = { equipmentId: 1, fuelType: "diesel", date: "2026-09-30", totalCos
 const html = (type: "tractor" | "trailer" | "reefer", costs: ReturnType<typeof unitCosts>) => renderToStaticMarkup(createElement(UnitCosts, { type, costs }));
 
 describe("UnitCosts", () => {
-  it("shows unit fuel totals without displaying receipts", () => {
+  it("shows unit fuel totals without displaying receipts and formats rate to 4 decimals", () => {
     const out = html("tractor", unitCosts(truck, [], [entry]));
     expect(out).toContain("Fuel spend");
     expect(out).toContain("$450.50");
     expect(out).toContain("Cost per mile");
+    expect(out).toContain("$0.4505");
+    expect(out).toContain("Based on 1,000 mi tracked");
     expect(out).not.toContain("SECRET-RECEIPT");
+  });
+
+  it("shows a helpful hint when there are not enough readings to compute a rate", () => {
+    const out = html("tractor", unitCosts({ ...truck, currentMileage: null }, [], []));
+    expect(out).toContain("Not enough readings");
+    expect(out).toContain("Record at least two readings to calculate");
   });
 
   it("omits fuel spend from regular trailers but includes it for reefer trailers", () => {

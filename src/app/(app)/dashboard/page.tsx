@@ -7,6 +7,8 @@ import { equipmentReading } from "@/domain/maintenance";
 import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
 import { DashboardQuickActions } from "@/components/fleet/DashboardQuickActions";
 import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/components/fleet/UnitActions";
+import { UnitThumb } from "@/components/fleet/UnitThumb";
+import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
@@ -50,6 +52,7 @@ async function Workboard() {
   const units = equipmentRows
     .map(toBoardEquipment)
     .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
+  const unitPhotos = await latestAttachmentIds(db, fleetId, "unit_photo", units.map((u) => u.id));
   const schedules = scheduleRows.map(toBoardSchedule);
   const board = buildWorkboard(units, schedules);
   const hasAttention = board.attention.length + board.noSchedule.length + board.stale.length > 0;
@@ -144,7 +147,12 @@ async function Workboard() {
             <tbody>
               {board.register.map(({ equipment: eq, status }) => (
                 <tr key={eq.id}>
-                  <td><Link className="unit-link unit-identity" href={`/equipment/${eq.id}`}><strong>{eq.unitNumber}</strong></Link></td>
+                  <td>
+                    <Link className="unit-link unit-identity flex items-center gap-2.5" href={`/equipment/${eq.id}`}>
+                      <UnitThumb photoId={unitPhotos.get(eq.id)} unitNumber={eq.unitNumber} type={eq.type} size="xs" />
+                      <strong>{eq.unitNumber}</strong>
+                    </Link>
+                  </td>
                   <td>
                     <strong>{[eq.year, eq.make, eq.model].filter(Boolean).join(" ") || eq.type}</strong>
                     <span className="register-sub">{eq.type === "reefer" ? "Refrigeration unit" : eq.type === "trailer" ? "Trailer" : "Tractor"}</span>

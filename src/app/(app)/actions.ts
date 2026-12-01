@@ -13,6 +13,7 @@ import { neonObjectStore } from "@/server/objectStore";
 import { addFuelStop, deleteFuelStop, updateFuelStop, type FuelStopInput } from "@/server/fuelStore";
 import { createPermit, deletePermit, renewPermit, updatePermit, type PermitInput } from "@/server/permitsStore";
 import { createPolicy, deletePolicy, renewPolicy, updatePolicy, type PolicyInput } from "@/server/insuranceStore";
+import { decodeVin } from "@/server/vinDecode";
 
 /**
  * Server actions are public HTTP endpoints. Each one derives the fleet from the session through
@@ -27,11 +28,33 @@ async function withFleet<T>(run: (ctx: { fleetId: string; userId: string }) => P
   });
 }
 
-export async function createEquipmentAction(input: EquipmentInput) {
-  return withFleet(async ({ fleetId }) => {
-    const created = await createEquipment(getDb(), fleetId, input);
-    if (created.ok) await applyDefaultSchedule(getDb(), fleetId, created.equipment.id);
-    return created.ok ? { ok: true as const, id: created.equipment.id } : created;
+export async function createEquipmentAction(input: EquipmentInput & { startingReading?: number | null }) {
+  const { startingReading, ...equipmentFields } = input;
+  return withFleet(async (actor) => {
+    const db = getDb();
+    const created = await createEquipment(db, actor.fleetId, equipmentFields);
+    if (!created.ok) return created;
+    await applyDefaultSchedule(db, actor.fleetId, created.equipment.id);
+    if (
+      startingReading != null
+      && Number.isFinite(startingReading)
+      && startingReading >= 0
+      && created.equipment.type !== "trailer"
+    ) {
+      await recordReading(db, actor, {
+        equipmentId: created.equipment.id,
+        value: Math.round(startingReading),
+        source: "manual",
+      });
+    }
+    return { ok: true as const, id: created.equipment.id };
+  });
+}
+
+export async function decodeVinAction(vin: string) {
+  return guarded("decodeVin", async () => {
+    await requireFleet();
+    return decodeVin(vin);
   });
 }
 

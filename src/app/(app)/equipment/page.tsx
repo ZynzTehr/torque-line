@@ -2,10 +2,12 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getDb } from "@/db";
-import { getStalenessLabel } from "@/domain/format";
+import { getStalenessClass, getStalenessLabel } from "@/domain/format";
 import { equipmentReading } from "@/domain/maintenance";
-import { buildWorkboard } from "@/domain/workboard";
+import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
 import { AddEquipmentButton, UnitRow } from "@/components/fleet/UnitActions";
+import { UNIT_TYPE_LABEL, UnitThumb } from "@/components/fleet/UnitThumb";
+import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
@@ -28,8 +30,11 @@ async function EquipmentList() {
   const { fleetId } = await requireFleet();
   const db = getDb();
   const [rows, scheduleRows] = await Promise.all([listEquipment(db, fleetId), listFleetSchedules(db, fleetId)]);
-  const units = rows.map(toBoardEquipment);
+  const units = rows
+    .map(toBoardEquipment)
+    .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
   const schedules = scheduleRows.map(toBoardSchedule);
+  const photos = await latestAttachmentIds(db, fleetId, "unit_photo", units.map((u) => u.id));
   const statusById = new Map(buildWorkboard(units, schedules).register.map((r) => [r.equipment.id, r.status]));
 
   return (
@@ -48,11 +53,21 @@ async function EquipmentList() {
               <li key={u.id} className="card !p-2 md:!p-3">
                 <UnitRow unit={u} schedules={schedules}>
                   <Link href={`/equipment/${u.id}`} className="flex min-w-0 items-center gap-3 px-1 py-1">
-                    <span className="font-mono text-lg font-bold">{u.unitNumber}</span>
+                    <UnitThumb photoId={photos.get(u.id)} unitNumber={u.unitNumber} type={u.type} size="sm" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold">{[u.year, u.make, u.model].filter(Boolean).join(" ") || u.type}</span>
-                      <span className="text-secondary block truncate text-xs">
-                        {equipmentReading(u)}{u.type !== "trailer" ? ` · ${getStalenessLabel(u.readingUpdatedAt)}` : ""}
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-base font-bold">Unit {u.unitNumber}</span>
+                        <span className="badge badge-neutral text-[11px]">{UNIT_TYPE_LABEL[u.type]}</span>
+                      </span>
+                      <span className="block truncate text-sm font-semibold">{[u.year, u.make, u.model].filter(Boolean).join(" ") || UNIT_TYPE_LABEL[u.type]}</span>
+                      <span className="text-secondary mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span>{equipmentReading(u)}</span>
+                        {u.type !== "trailer" && (
+                          <span className={`staleness ${getStalenessClass(u.readingUpdatedAt)}`}>
+                            <span className="staleness-dot" />
+                            {getStalenessLabel(u.readingUpdatedAt)}
+                          </span>
+                        )}
                       </span>
                     </span>
                     <span className={`badge ${status.className} shrink-0`}>{status.label}</span>
