@@ -4,7 +4,8 @@ import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency, getStalenessClass, getStalenessLabel } from "@/domain/format";
 import { equipmentReading } from "@/domain/maintenance";
-import { buildWorkboard } from "@/domain/workboard";
+import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
+import { DashboardQuickActions } from "@/components/fleet/DashboardQuickActions";
 import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/components/fleet/UnitActions";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
@@ -19,16 +20,18 @@ export const metadata: Metadata = { title: "Dashboard" };
 
 export default function DashboardPage() {
   return (
-    <>
-      <header className="page-header workboard-header">
-        <h2>Fleet workboard</h2>
-      </header>
-      <div className="page-body workboard">
-        <Suspense fallback={<p className="text-secondary">Loading your fleet…</p>}>
-          <Workboard />
-        </Suspense>
-      </div>
-    </>
+    <Suspense fallback={
+      <>
+        <header className="page-header workboard-header">
+          <h2>Fleet workboard</h2>
+        </header>
+        <div className="page-body workboard">
+          <p className="text-secondary">Loading your fleet…</p>
+        </div>
+      </>
+    }>
+      <Workboard />
+    </Suspense>
   );
 }
 
@@ -44,25 +47,39 @@ async function Workboard() {
     fleetInsuranceSpend(db, fleetId),
   ]);
   const totalSpend = spend + fuelSpend + permitSpend + insuranceSpend;
-  const units = equipmentRows.map(toBoardEquipment);
+  const units = equipmentRows
+    .map(toBoardEquipment)
+    .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
   const schedules = scheduleRows.map(toBoardSchedule);
   const board = buildWorkboard(units, schedules);
   const hasAttention = board.attention.length + board.noSchedule.length + board.stale.length > 0;
 
   if (!units.length) {
     return (
-      <section className="workboard-welcome">
-        <span className="section-eyebrow">Your fleet starts here</span>
-        <h3>Add your first unit.</h3>
-        <p>Start with a truck, trailer, or reefer. Then record its last service so the next due date has a useful starting point.</p>
-        <AddEquipmentButton label="Add equipment" primary />
-      </section>
+      <>
+        <header className="page-header workboard-header">
+          <h2>Fleet workboard</h2>
+        </header>
+        <div className="page-body workboard">
+          <section className="workboard-welcome">
+            <span className="section-eyebrow">Your fleet starts here</span>
+            <h3>Add your first unit.</h3>
+            <p>Start with a truck, trailer, or reefer. Then record its last service so the next due date has a useful starting point.</p>
+            <AddEquipmentButton label="Add equipment" primary />
+          </section>
+        </div>
+      </>
     );
   }
 
   return (
     <>
-      <dl className="fleet-summary" aria-label="Fleet summary">
+      <header className="page-header workboard-header flex flex-wrap items-center justify-between gap-3">
+        <h2>Fleet workboard</h2>
+        <DashboardQuickActions units={units} schedules={schedules} />
+      </header>
+      <div className="page-body workboard">
+        <dl className="fleet-summary" aria-label="Fleet summary">
         <div><dt>Units</dt><dd>{board.counts.units}</dd></div>
         <div><dt>Overdue services</dt><dd className={board.counts.overdue ? "text-red" : ""}>{board.counts.overdue}</dd></div>
         <div><dt>Due soon</dt><dd className={board.counts.dueSoon ? "text-yellow" : ""}>{board.counts.dueSoon}</dd></div>
@@ -146,6 +163,7 @@ async function Workboard() {
           </table>
         </div>
       </section>
+      </div>
     </>
   );
 }

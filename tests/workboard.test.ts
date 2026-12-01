@@ -44,4 +44,28 @@ describe("buildWorkboard", () => {
     const board = buildWorkboard([reefer], [item("pm", "R-1", { mileageInterval: null, timeIntervalDays: 90, lastServiceDate: "2026-07-01" })], now);
     expect(board.attention).toEqual([expect.objectContaining({ status: "overdue" })]);
   });
+
+  it("exposes every schedule item sorted overdue -> due-soon -> unknown -> ok -> disabled", () => {
+    const board = buildWorkboard(
+      [truck("10"), truck("2")],
+      [
+        item("paused", "10", { enabled: false }),
+        item("fine-10", "10", { lastServiceMileage: 480000 }),
+        item("fine-2", "2", { lastServiceMileage: 480000 }),
+        item("unknown", "10", { lastServiceMileage: null }),
+        item("soon", "2", { lastServiceMileage: 468000 }),
+        item("late", "10", { lastServiceMileage: 460000 }),
+      ],
+      now,
+    );
+    expect(board.allItems.map((a) => [a.schedule.id, a.status])).toEqual([
+      ["late", "overdue"],
+      ["soon", "due-soon"],
+      ["unknown", "unknown"],
+      ["fine-2", "ok"],
+      ["fine-10", "ok"],
+      ["paused", "disabled"],
+    ]);
+    expect(board.counts).toMatchObject({ units: 2, overdue: 1, dueSoon: 1, unknown: 1, ok: 2, disabled: 1 });
+  });
 });

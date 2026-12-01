@@ -53,6 +53,11 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
       </>}>
       <form id="reading-form" onSubmit={submit} className="flex flex-col gap-4">
         <p className="text-secondary text-sm">On file: <strong className="text-fg">{current == null ? "No reading yet" : `${formatMileage(current)} ${suffix}`}</strong></p>
+        {hours && (
+          <p className="text-secondary rounded border border-line bg-surface-muted px-3 py-2 text-xs">
+            Reefer display tip: Thermo King: Menu &gt; Hourmeters/Gauges; Carrier: Unit/Engine Hours.
+          </p>
+        )}
         <PhotoButton
           label={hours ? "Read hours from photo" : "Read odometer from photo"}
           onError={setError}
