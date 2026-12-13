@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { getDefaultMaintenanceItems } from "@/domain/templates";
 import type { AppDb } from "./fleetStore";
 import { getEquipment } from "./equipmentStore";
+import { lockUnits } from "./readingsStore";
 import { invalid, notFound, type Failure } from "./result";
 
 export type ScheduleRow = typeof schema.maintenanceSchedules.$inferSelect;
@@ -36,21 +37,39 @@ export async function listSchedules(db: AppDb, fleetId: string, equipmentId: str
 }
 
 export async function listFleetSchedules(db: AppDb, fleetId: string): Promise<ScheduleRow[]> {
-  return db.select().from(schema.maintenanceSchedules).where(eq(schema.maintenanceSchedules.fleetId, fleetId));
+  const rows = await db
+    .select({ schedule: schema.maintenanceSchedules })
+    .from(schema.maintenanceSchedules)
+    .innerJoin(
+      schema.equipment,
+      and(
+        eq(schema.equipment.fleetId, schema.maintenanceSchedules.fleetId),
+        eq(schema.equipment.id, schema.maintenanceSchedules.equipmentId),
+      ),
+    )
+    .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), isNull(schema.equipment.archivedAt)));
+  return rows.map((r) => r.schedule);
 }
 
 /** Adds the unit type's default PM schedule if the unit has none yet; safe to call repeatedly. */
 export async function applyDefaultSchedule(db: AppDb, fleetId: string, equipmentId: string): Promise<{ ok: true; added: number } | Failure> {
   const unit = await getEquipment(db, fleetId, equipmentId);
   if (!unit) return notFound("That unit");
-  if ((await listSchedules(db, fleetId, equipmentId)).length) return { ok: true, added: 0 };
-  const items = getDefaultMaintenanceItems(unit.type).map((t) => ({
-    fleetId, equipmentId, name: t.name, category: t.category, description: t.description,
-    mileageInterval: unit.type === "tractor" ? t.mileageInterval : null,
-    timeIntervalDays: t.timeInterval, source: "template" as const,
-  })).filter((t) => t.mileageInterval != null || t.timeIntervalDays != null);
-  if (items.length) await db.insert(schema.maintenanceSchedules).values(items);
-  return { ok: true, added: items.length };
+  return db.transaction(async (tx) => {
+    await lockUnits(tx, fleetId, [unit.id]);
+    const existing = await tx.select({ id: schema.maintenanceSchedules.id })
+      .from(schema.maintenanceSchedules)
+      .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), eq(schema.maintenanceSchedules.equipmentId, unit.id)))
+      .limit(1);
+    if (existing.length > 0) return { ok: true as const, added: 0 };
+    const items = getDefaultMaintenanceItems(unit.type).map((t) => ({
+      fleetId, equipmentId: unit.id, name: t.name, category: t.category, description: t.description,
+      mileageInterval: unit.type === "tractor" ? t.mileageInterval : null,
+      timeIntervalDays: t.timeInterval, source: "template" as const,
+    })).filter((t) => t.mileageInterval != null || t.timeIntervalDays != null);
+    if (items.length) await tx.insert(schema.maintenanceSchedules).values(items);
+    return { ok: true as const, added: items.length };
+  });
 }
 
 export async function addSchedule(db: AppDb, fleetId: string, equipmentId: string, input: ScheduleInput):
@@ -85,9 +104,10 @@ export async function updateSchedule(db: AppDb, fleetId: string, id: string, inp
   if (!parsed.success) return invalid(parsed.error.issues[0].message);
   const d = parsed.data;
   const unit = await getEquipment(db, fleetId, existing.equipmentId);
+  if (!unit) return notFound("That unit");
   const mileage = d.mileageInterval !== undefined ? d.mileageInterval : existing.mileageInterval;
   const days = d.timeInterval !== undefined ? d.timeInterval : existing.timeIntervalDays;
-  const problem = checkTriggers(unit!.type, mileage, days);
+  const problem = checkTriggers(unit.type, mileage, days);
   if (problem) return problem;
   const [schedule] = await db.update(schema.maintenanceSchedules).set({
     ...(d.name !== undefined && { name: d.name }),
@@ -140,6 +160,7 @@ export async function acceptSchedules(
   }
 
   return db.transaction(async (tx) => {
+    await lockUnits(tx, fleetId, [unit.id]);
     const existing = await tx.select().from(schema.maintenanceSchedules)
       .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), eq(schema.maintenanceSchedules.equipmentId, equipmentId)));
     const byName = new Map<string, ScheduleRow>();

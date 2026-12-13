@@ -1,12 +1,14 @@
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { normalizeUnitNumber } from "@/domain/units";
 import type { AppDb } from "./fleetStore";
+import { extractErrorMeta, logError } from "./logger";
 import type { ObjectStore } from "./objectStore";
 import { invalid, notFound, type Failure } from "./result";
 
 export type EquipmentRow = typeof schema.equipment.$inferSelect;
+type DbOrTx = AppDb | Parameters<Parameters<AppDb["transaction"]>[0]>[0];
 
 const optionalText = (max: number) =>
   z.string().trim().max(max).optional().nullable().transform((v) => (v ? v : null));
@@ -42,7 +44,7 @@ export async function listEquipment(db: AppDb, fleetId: string): Promise<Equipme
  * Null when the id is unknown, belongs to another fleet, or was removed; the cases are indistinguishable by design.
  * Removed units keep their service and fuel history but accept nothing new.
  */
-export async function getEquipment(db: AppDb, fleetId: string, id: string): Promise<EquipmentRow | null> {
+export async function getEquipment(db: DbOrTx, fleetId: string, id: string): Promise<EquipmentRow | null> {
   if (!z.uuid().safeParse(id).success) return null;
   const [row] = await db.select().from(schema.equipment)
     .where(and(eq(schema.equipment.fleetId, fleetId), eq(schema.equipment.id, id), isNull(schema.equipment.archivedAt)));
@@ -138,19 +140,36 @@ export async function deleteEquipmentPermanently(
     await tx.delete(schema.equipment).where(and(eq(schema.equipment.fleetId, fleetId), eq(schema.equipment.id, id)));
 
     const emptyStopIds: string[] = [];
-    for (const stopId of affectedStopIds) {
-      const remaining = await tx
-        .select({ subtotal: schema.fuelLines.subtotal })
+    if (affectedStopIds.length > 0) {
+      const remainingTotals = await tx
+        .select({
+          stopId: schema.fuelLines.stopId,
+          total: sql<string>`sum(${schema.fuelLines.subtotal})`,
+        })
         .from(schema.fuelLines)
-        .where(and(eq(schema.fuelLines.fleetId, fleetId), eq(schema.fuelLines.stopId, stopId)));
-      if (remaining.length === 0) {
-        emptyStopIds.push(stopId);
-        await tx.delete(schema.fuelStops).where(and(eq(schema.fuelStops.fleetId, fleetId), eq(schema.fuelStops.id, stopId)));
-      } else {
-        const nextTotal = Math.round(remaining.reduce((sum, l) => sum + Number(l.subtotal), 0) * 100) / 100;
-        await tx.update(schema.fuelStops)
-          .set({ total: nextTotal, updatedAt: new Date() })
-          .where(and(eq(schema.fuelStops.fleetId, fleetId), eq(schema.fuelStops.id, stopId)));
+        .where(and(
+          eq(schema.fuelLines.fleetId, fleetId),
+          inArray(schema.fuelLines.stopId, affectedStopIds),
+        ))
+        .groupBy(schema.fuelLines.stopId);
+
+      const totalsByStop = new Map(
+        remainingTotals.map((r) => [r.stopId, Math.round(Number(r.total) * 100) / 100]),
+      );
+      const now = new Date();
+      for (const stopId of affectedStopIds) {
+        const nextTotal = totalsByStop.get(stopId);
+        if (nextTotal === undefined) {
+          emptyStopIds.push(stopId);
+        } else {
+          await tx.update(schema.fuelStops)
+            .set({ total: nextTotal, updatedAt: now })
+            .where(and(eq(schema.fuelStops.fleetId, fleetId), eq(schema.fuelStops.id, stopId)));
+        }
+      }
+      if (emptyStopIds.length > 0) {
+        await tx.delete(schema.fuelStops)
+          .where(and(eq(schema.fuelStops.fleetId, fleetId), inArray(schema.fuelStops.id, emptyStopIds)));
       }
     }
 
@@ -172,6 +191,16 @@ export async function deleteEquipmentPermanently(
   });
 
   if (!result) return notFound("That unit");
-  for (const key of result.storageKeys) await store.delete(key).catch(() => undefined);
+  for (const key of result.storageKeys) {
+    await store.delete(key).catch((error: unknown) => {
+      logError("storage.delete.failed", {
+        op: "deleteEquipmentPermanently",
+        fleetId,
+        equipmentId: id,
+        storageKey: key,
+        ...extractErrorMeta(error),
+      });
+    });
+  }
   return { ok: true };
 }

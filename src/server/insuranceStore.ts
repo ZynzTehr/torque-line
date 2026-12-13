@@ -1,12 +1,14 @@
-import { and, asc, desc, eq, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import * as schema from "@/db/schema";
-import { supersededPolicyIds, validateInsurance, type PolicyValidationInput } from "@/domain/insurance";
+import { validateInsurance, type PolicyValidationInput } from "@/domain/insurance";
 import { getEquipment } from "./equipmentStore";
 import type { AppDb } from "./fleetStore";
 import { invalid, notFound, type Actor, type Failure } from "./result";
 
 export type InsurancePolicyRow = typeof schema.insurancePolicies.$inferSelect;
+type DbOrTx = AppDb | Parameters<Parameters<AppDb["transaction"]>[0]>[0];
 
 export interface PolicyInput {
   equipmentId?: string | null;
@@ -42,7 +44,7 @@ export async function listPoliciesForUnit(db: AppDb, fleetId: string, equipmentI
     .orderBy(asc(schema.insurancePolicies.expirationDate), desc(schema.insurancePolicies.createdAt));
 }
 
-export async function getPolicy(db: AppDb, fleetId: string, id: string): Promise<InsurancePolicyRow | null> {
+export async function getPolicy(db: DbOrTx, fleetId: string, id: string): Promise<InsurancePolicyRow | null> {
   if (!isUuid(id)) return null;
   const [row] = await db.select().from(schema.insurancePolicies)
     .where(and(eq(schema.insurancePolicies.fleetId, fleetId), eq(schema.insurancePolicies.id, id)));
@@ -54,22 +56,28 @@ export async function getPolicy(db: AppDb, fleetId: string, id: string): Promise
  * renewed are excluded so a renewed policy's old premium never counts twice).
  */
 export async function fleetInsuranceSpend(db: AppDb, fleetId: string): Promise<number> {
-  const rows = await db.select({
-    id: schema.insurancePolicies.id,
-    annualPremium: schema.insurancePolicies.annualPremium,
-    renewedFromId: schema.insurancePolicies.renewedFromId,
-  }).from(schema.insurancePolicies).where(eq(schema.insurancePolicies.fleetId, fleetId));
-
-  const superseded = supersededPolicyIds(rows);
-  let total = 0;
-  for (const r of rows) {
-    if (superseded.has(r.id)) continue;
-    if (r.annualPremium != null && r.annualPremium > 0) total += r.annualPremium;
-  }
-  return Math.round(total * 100) / 100;
+  const newer = alias(schema.insurancePolicies, "newer");
+  const [row] = await db
+    .select({
+      total: sql<string | null>`coalesce(sum(${schema.insurancePolicies.annualPremium}), 0)`,
+    })
+    .from(schema.insurancePolicies)
+    .where(and(
+      eq(schema.insurancePolicies.fleetId, fleetId),
+      sql`${schema.insurancePolicies.annualPremium} > 0`,
+      notExists(
+        db.select({ one: sql`1` })
+          .from(newer)
+          .where(and(
+            eq(newer.fleetId, fleetId),
+            eq(newer.renewedFromId, schema.insurancePolicies.id),
+          )),
+      ),
+    ));
+  return Math.round(Number(row?.total ?? 0) * 100) / 100;
 }
 
-async function validateForFleet(db: AppDb, fleetId: string, input: PolicyValidationInput) {
+async function validateForFleet(db: DbOrTx, fleetId: string, input: PolicyValidationInput) {
   let unitList: { id: string; type: "tractor" | "trailer" | "reefer"; unitNumber: string }[] = [];
   if (input.equipmentId) {
     if (!isUuid(input.equipmentId)) return notFound("That unit");
@@ -154,9 +162,43 @@ export async function renewPolicy(
   oldPolicyId: string,
   input: Omit<PolicyInput, "renewedFromId">,
 ): Promise<{ ok: true; policy: InsurancePolicyRow } | Failure> {
-  const existing = await getPolicy(db, actor.fleetId, oldPolicyId);
-  if (!existing) return notFound("That policy");
-  return createPolicy(db, actor, { ...input, renewedFromId: existing.id });
+  if (!isUuid(oldPolicyId)) return notFound("That policy");
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(schema.insurancePolicies)
+      .where(and(eq(schema.insurancePolicies.fleetId, actor.fleetId), eq(schema.insurancePolicies.id, oldPolicyId)))
+      .for("update");
+    if (!existing) return notFound("That policy");
+
+    const [alreadyRenewed] = await tx.select({ id: schema.insurancePolicies.id })
+      .from(schema.insurancePolicies)
+      .where(and(
+        eq(schema.insurancePolicies.fleetId, actor.fleetId),
+        eq(schema.insurancePolicies.renewedFromId, existing.id),
+      ))
+      .limit(1);
+    if (alreadyRenewed) return invalid("This policy has already been renewed.");
+
+    const checked = await validateForFleet(tx, actor.fleetId, { ...input, renewedFromId: existing.id });
+    if (!checked.ok) return checked;
+    const d = checked.data;
+    const [policy] = await tx.insert(schema.insurancePolicies).values({
+      fleetId: actor.fleetId,
+      equipmentId: d.equipmentId,
+      coverageType: d.coverageType,
+      carrier: d.carrier,
+      policyNumber: d.policyNumber,
+      broker: d.broker,
+      coverageLimit: d.coverageLimit,
+      deductible: d.deductible,
+      annualPremium: d.annualPremium,
+      effectiveDate: d.effectiveDate,
+      expirationDate: d.expirationDate,
+      notes: d.notes,
+      renewedFromId: d.renewedFromId,
+      createdBy: actor.userId,
+    }).returning();
+    return { ok: true as const, policy };
+  });
 }
 
 export async function deletePolicy(db: AppDb, fleetId: string, id: string): Promise<{ ok: true } | Failure> {

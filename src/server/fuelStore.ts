@@ -1,11 +1,11 @@
-import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
-import { unitCosts, validateFuelPurchase, type FuelPurchase } from "@/domain/fuel";
+import { unitCosts, validDate, validateFuelPurchase, type FuelPurchase } from "@/domain/fuel";
 import type { AppDb } from "./fleetStore";
-import { getEquipment } from "./equipmentStore";
+import { getEquipment, type EquipmentRow } from "./equipmentStore";
 import { invalid, notFound, type Actor, type Failure } from "./result";
-import { listServiceRecords } from "./serviceStore";
+import { listServiceRecords, type ServiceRecordRow } from "./serviceStore";
 import { advanceMeterFromEvidence, lockUnits, notTooFarAhead } from "./readingsStore";
 import { MAX_HOURS, MAX_ODOMETER } from "@/domain/readings";
 
@@ -96,7 +96,13 @@ export async function updateFuelStop(db: AppDb, actor: Actor, id: string, input:
   if ("ok" in prepared) return prepared;
   const { ids, purchase } = prepared;
   return db.transaction(async (tx) => {
-    await lockUnits(tx, actor.fleetId, ids);
+    const [lockedStop] = await tx.select({ id: schema.fuelStops.id }).from(schema.fuelStops)
+      .where(and(eq(schema.fuelStops.fleetId, actor.fleetId), eq(schema.fuelStops.id, id)))
+      .for("update");
+    if (!lockedStop) return notFound("That fuel stop");
+    const existingLines = await tx.select({ equipmentId: schema.fuelLines.equipmentId }).from(schema.fuelLines)
+      .where(and(eq(schema.fuelLines.fleetId, actor.fleetId), eq(schema.fuelLines.stopId, id)));
+    await lockUnits(tx, actor.fleetId, [...existingLines.map((l) => l.equipmentId), ...ids]);
     await tx.update(schema.fuelStops).set({
       date: purchase.date, station: purchase.location || null, notes: purchase.notes || null, total: purchase.totalCost, updatedAt: new Date(),
     }).where(and(eq(schema.fuelStops.fleetId, actor.fleetId), eq(schema.fuelStops.id, id)));
@@ -115,19 +121,42 @@ function stopConditions(fleetId: string, f: FuelFilter): SQL[] | null {
     if (!z.uuid().safeParse(f.equipmentId).success) return null;
     c.push(sql`exists (select 1 from ${schema.fuelLines} where ${schema.fuelLines.stopId} = ${schema.fuelStops.id} and ${schema.fuelLines.equipmentId} = ${f.equipmentId})`);
   }
-  if (f.date) c.push(eq(schema.fuelStops.date, f.date));
-  else {
-    if (f.year) c.push(sql`extract(year from ${schema.fuelStops.date}) = ${f.year}`);
-    if (f.month) c.push(sql`extract(month from ${schema.fuelStops.date}) = ${f.month}`);
+  if (f.date) {
+    if (!validDate(f.date)) return null;
+    c.push(eq(schema.fuelStops.date, f.date));
+  } else if (f.year != null) {
+    if (!Number.isInteger(f.year) || f.year < 1 || f.year > 9999) return null;
+    const yyyy = String(f.year).padStart(4, "0");
+    if (f.month != null) {
+      if (!Number.isInteger(f.month) || f.month < 1 || f.month > 12) return null;
+      const mm = String(f.month).padStart(2, "0");
+      const end = new Date(0);
+      end.setUTCFullYear(f.year, f.month, 0);
+      const lastDay = String(end.getUTCDate()).padStart(2, "0");
+      c.push(gte(schema.fuelStops.date, `${yyyy}-${mm}-01`));
+      c.push(lte(schema.fuelStops.date, `${yyyy}-${mm}-${lastDay}`));
+    } else {
+      c.push(gte(schema.fuelStops.date, `${yyyy}-01-01`));
+      c.push(lte(schema.fuelStops.date, `${yyyy}-12-31`));
+    }
+  } else if (f.month != null) {
+    if (!Number.isInteger(f.month) || f.month < 1 || f.month > 12) return null;
+    c.push(sql`extract(month from ${schema.fuelStops.date}) = ${f.month}`);
   }
   return c;
 }
 
-export async function listFuelStops(db: AppDb, fleetId: string, filter: FuelFilter & { limit?: number } = {}) {
+export async function listFuelStops(db: AppDb, fleetId: string, filter: FuelFilter & { limit?: number; offset?: number } = {}) {
   const conditions = stopConditions(fleetId, filter);
   if (!conditions) return [];
+  const rawLimit = filter.limit ?? 50;
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 1001) : 50;
+  const rawOffset = filter.offset ?? 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const stops = await db.select().from(schema.fuelStops).where(and(...conditions))
-    .orderBy(desc(schema.fuelStops.date), desc(schema.fuelStops.createdAt)).limit(Math.min(Math.max(filter.limit ?? 50, 1), 1000));
+    .orderBy(desc(schema.fuelStops.date), desc(schema.fuelStops.createdAt), desc(schema.fuelStops.id))
+    .limit(limit)
+    .offset(offset);
   if (!stops.length) return [];
   const lines = await db.select({
     stopId: schema.fuelLines.stopId, equipmentId: schema.fuelLines.equipmentId, product: schema.fuelLines.product,
@@ -137,7 +166,13 @@ export async function listFuelStops(db: AppDb, fleetId: string, filter: FuelFilt
   }).from(schema.fuelLines)
     .innerJoin(schema.equipment, eq(schema.equipment.id, schema.fuelLines.equipmentId))
     .where(and(eq(schema.fuelLines.fleetId, fleetId), inArray(schema.fuelLines.stopId, stops.map((s) => s.id))));
-  return stops.map((s) => ({ ...s, lines: lines.filter((l) => l.stopId === s.id) }));
+  const linesByStop = new Map<string, typeof lines>();
+  for (const line of lines) {
+    const group = linesByStop.get(line.stopId);
+    if (group) group.push(line);
+    else linesByStop.set(line.stopId, [line]);
+  }
+  return stops.map((s) => ({ ...s, lines: linesByStop.get(s.id) ?? [] }));
 }
 
 /** Spend per product for the stops matching `filter`; with a unit filter, only that unit's lines count. */
@@ -170,14 +205,19 @@ export async function deleteFuelStop(db: AppDb, fleetId: string, id: string): Pr
 }
 
 /** Service and fuel spend for one unit, and cost per mile (tractors) or per hour (reefers) over tracked distance. */
-export async function unitCostSummary(db: AppDb, fleetId: string, equipmentId: string) {
-  const unit = await getEquipment(db, fleetId, equipmentId);
+export async function unitCostSummary(
+  db: AppDb,
+  fleetId: string,
+  equipmentId: string,
+  preloaded?: { unit: EquipmentRow; records: ServiceRecordRow[] },
+) {
+  const unit = preloaded?.unit ?? await getEquipment(db, fleetId, equipmentId);
   if (!unit) return null;
   const [records, lines] = await Promise.all([
-    listServiceRecords(db, fleetId, equipmentId),
+    preloaded ? Promise.resolve(preloaded.records) : listServiceRecords(db, fleetId, unit.id),
     db.select({ subtotal: schema.fuelLines.subtotal, odometer: schema.fuelLines.odometer, hours: schema.fuelLines.hours, date: schema.fuelStops.date })
       .from(schema.fuelLines).innerJoin(schema.fuelStops, eq(schema.fuelStops.id, schema.fuelLines.stopId))
-      .where(and(eq(schema.fuelLines.fleetId, fleetId), eq(schema.fuelLines.equipmentId, equipmentId))),
+      .where(and(eq(schema.fuelLines.fleetId, fleetId), eq(schema.fuelLines.equipmentId, unit.id))),
   ]);
   return unitCosts(
     { id: unit.id, unitNumber: unit.unitNumber, type: unit.type, currentMileage: unit.currentMileage, currentHours: unit.currentHours },

@@ -7,6 +7,7 @@ import type { AppDb } from "./fleetStore";
 import { invalid, notFound, type Actor, type Failure } from "./result";
 
 export type PermitRow = typeof schema.permits.$inferSelect;
+type DbOrTx = AppDb | Parameters<Parameters<AppDb["transaction"]>[0]>[0];
 
 export interface PermitInput {
   equipmentId: string;
@@ -36,7 +37,7 @@ export async function listUnitPermits(db: AppDb, fleetId: string, equipmentId: s
     .orderBy(asc(schema.permits.expirationDate), desc(schema.permits.createdAt));
 }
 
-export async function getPermit(db: AppDb, fleetId: string, id: string): Promise<PermitRow | null> {
+export async function getPermit(db: DbOrTx, fleetId: string, id: string): Promise<PermitRow | null> {
   if (!isUuid(id)) return null;
   const [row] = await db.select().from(schema.permits)
     .where(and(eq(schema.permits.fleetId, fleetId), eq(schema.permits.id, id)));
@@ -50,7 +51,7 @@ export async function fleetPermitSpend(db: AppDb, fleetId: string): Promise<numb
   return Math.round((row?.total ?? 0) * 100) / 100;
 }
 
-async function validateForFleet(db: AppDb, fleetId: string, input: PermitValidationInput) {
+async function validateForFleet(db: DbOrTx, fleetId: string, input: PermitValidationInput) {
   if (!isUuid(input.equipmentId)) return notFound("That unit");
   const unit = await getEquipment(db, fleetId, input.equipmentId);
   if (!unit) return notFound("That unit");
@@ -132,9 +133,41 @@ export async function renewPermit(
   oldPermitId: string,
   input: Omit<PermitInput, "renewedFromId">,
 ): Promise<{ ok: true; permit: PermitRow } | Failure> {
-  const existing = await getPermit(db, actor.fleetId, oldPermitId);
-  if (!existing) return notFound("That permit");
-  return createPermit(db, actor, { ...input, renewedFromId: existing.id });
+  if (!isUuid(oldPermitId)) return notFound("That permit");
+  return db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(schema.permits)
+      .where(and(eq(schema.permits.fleetId, actor.fleetId), eq(schema.permits.id, oldPermitId)))
+      .for("update");
+    if (!existing) return notFound("That permit");
+
+    const [alreadyRenewed] = await tx.select({ id: schema.permits.id })
+      .from(schema.permits)
+      .where(and(
+        eq(schema.permits.fleetId, actor.fleetId),
+        eq(schema.permits.renewedFromId, existing.id),
+      ))
+      .limit(1);
+    if (alreadyRenewed) return invalid("This permit has already been renewed.");
+
+    const checked = await validateForFleet(tx, actor.fleetId, { ...input, renewedFromId: existing.id });
+    if (!checked.ok) return checked;
+    const d = checked.data;
+    const [permit] = await tx.insert(schema.permits).values({
+      fleetId: actor.fleetId,
+      equipmentId: d.equipmentId,
+      permitType: d.permitType,
+      permitNumber: d.permitNumber,
+      jurisdiction: d.jurisdiction,
+      issueDate: d.issueDate,
+      expirationDate: d.expirationDate,
+      permanent: d.permanent,
+      fee: d.fee,
+      notes: d.notes,
+      renewedFromId: d.renewedFromId,
+      createdBy: actor.userId,
+    }).returning();
+    return { ok: true as const, permit };
+  });
 }
 
 export async function deletePermit(db: AppDb, fleetId: string, id: string): Promise<{ ok: true } | Failure> {

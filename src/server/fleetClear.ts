@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import type { AppDb } from "./fleetStore";
+import { extractErrorMeta, logError } from "./logger";
 import type { ObjectStore } from "./objectStore";
 
 /**
@@ -25,6 +26,15 @@ export async function clearFleetData(db: AppDb, store: ObjectStore, fleetId: str
     return removed.map((r) => r.storageKey);
   });
 
-  for (const key of storageKeys) await store.delete(key).catch(() => undefined);
+  for (const key of storageKeys) {
+    await store.delete(key).catch((error: unknown) => {
+      logError("storage.delete.failed", {
+        op: "clearFleetData",
+        fleetId,
+        storageKey: key,
+        ...extractErrorMeta(error),
+      });
+    });
+  }
   return { ok: true };
 }
