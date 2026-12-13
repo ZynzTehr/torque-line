@@ -1,8 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { BRAND } from "@/lib/brand";
-import { THEME_BOOT_SCRIPT } from "@/components/shell/ThemeSwitcher";
-import { GEAR_BOOT_SCRIPT } from "@/components/shell/GearStyleSwitcher";
+import { GEAR_BOOT_SCRIPT, THEME_BOOT_SCRIPT } from "@/components/shell/bootScripts";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
