@@ -2,6 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { z } from "zod";
+import { extractErrorMeta, logError } from "@/server/logger";
 
 /** Default model for every route; effort is tuned per task. */
 export const AI_MODEL = "claude-opus-5-5";
@@ -10,6 +11,10 @@ export const READ_MODEL = "claude-haiku-5-5";
 export type AiModel = typeof AI_MODEL | typeof READ_MODEL;
 export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 export type Effort = "low" | "medium" | "high";
+
+const runtimePrimaryModel = () => process.env.AI_MODEL?.trim() || AI_MODEL;
+const runtimeReadModel = () => process.env.AI_READ_MODEL?.trim() || READ_MODEL;
+const runtimeFallbackBeta = () => process.env.AI_FALLBACK_BETA?.trim() || FALLBACK_BETA;
 
 type Content = Anthropic.Beta.Messages.BetaContentBlockParam[];
 type Message = Anthropic.Beta.Messages.BetaMessageParam;
@@ -75,16 +80,25 @@ export const HAIKU_BUDGET_MS = 75_000;
 export async function askStructured<S extends z.ZodType>(t: AiTransport | null, opts: AskOptions<S>): Promise<AiResult<z.infer<S>>> {
   if (!t) return { ok: false, code: "not-configured" };
   const signal = opts.signal ?? AbortSignal.timeout(TOTAL_BUDGET_MS);
-  const model = opts.model ?? AI_MODEL;
-  if (model === AI_MODEL) return askOnce(t, model, opts, { signal });
-  const first = await askOnce(t, model, opts, { ...HAIKU_LIMITS, signal: AbortSignal.any([signal, AbortSignal.timeout(HAIKU_BUDGET_MS)]) });
+  const requested = opts.model ?? AI_MODEL;
+  if (requested === AI_MODEL) return askOnce(t, runtimePrimaryModel(), true, opts, { signal });
+  const first = await askOnce(t, runtimeReadModel(), false, opts, {
+    ...HAIKU_LIMITS,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(HAIKU_BUDGET_MS)]),
+  });
   if (first.ok && (opts.accept?.(first.data) ?? true)) return first;
   if (signal.aborted) return first;
-  const retry = await askOnce(t, AI_MODEL, opts, { ...RETRY_LIMITS, signal });
+  const retry = await askOnce(t, runtimePrimaryModel(), true, opts, { ...RETRY_LIMITS, signal });
   return !retry.ok && first.ok ? first : retry;
 }
 
-async function askOnce<S extends z.ZodType>(t: AiTransport, model: AiModel, opts: AskOptions<S>, limits?: RequestLimits): Promise<AiResult<z.infer<S>>> {
+async function askOnce<S extends z.ZodType>(
+  t: AiTransport,
+  model: string,
+  useFallback: boolean,
+  opts: AskOptions<S>,
+  limits?: RequestLimits,
+): Promise<AiResult<z.infer<S>>> {
   try {
     const response = await t.parse({
       model,
@@ -92,20 +106,50 @@ async function askOnce<S extends z.ZodType>(t: AiTransport, model: AiModel, opts
       system: opts.system,
       messages: opts.messages ?? [{ role: "user", content: opts.content ?? [] }],
       output_config: { effort: opts.effort, format: betaZodOutputFormat(opts.schema) },
-      // Sending fallbacks to Haiku keeps a refusal a refusal, so the beta goes on Opus requests only.
-      ...(model === AI_MODEL ? { betas: [FALLBACK_BETA], fallbacks: "default" } : {}),
+      // Sending fallbacks to Haiku keeps a refusal a refusal, so the beta goes on primary Opus requests only.
+      ...(useFallback ? { betas: [runtimeFallbackBeta()], fallbacks: "default" } : {}),
     }, limits);
     if (response.stop_reason === "refusal") return { ok: false, code: "refused" };
-    if (response.stop_reason === "max_tokens" || response.parsed_output == null) return { ok: false, code: "unreadable" };
+    if (response.stop_reason === "max_tokens" || response.parsed_output == null) {
+      logError("ai.request.failed", {
+        model,
+        code: "unreadable",
+        stopReason: response.stop_reason ?? "null",
+      });
+      return { ok: false, code: "unreadable" };
+    }
     const checked = opts.schema.safeParse(response.parsed_output);
-    if (!checked.success) return { ok: false, code: "unreadable" };
+    if (!checked.success) {
+      logError("ai.request.failed", {
+        model,
+        code: "unreadable",
+        stopReason: response.stop_reason ?? "null",
+        reason: "schema_mismatch",
+      });
+      return { ok: false, code: "unreadable" };
+    }
     return { ok: true, data: checked.data, model: response.model };
   } catch (error) {
     // The SDK parses structured output locally and throws a plain AnthropicError (not an APIError) when the
     // text is truncated or doesn't match the schema: that's unreadable output, not an outage.
-    if (error instanceof Anthropic.AnthropicError && !(error instanceof Anthropic.APIError)) return { ok: false, code: "unreadable" };
-    // Log the class only; provider messages can echo request details.
-    console.error("AI request failed:", error instanceof Anthropic.APIError ? `${error.name} ${error.status}` : (error as Error)?.name);
+    if (error instanceof Anthropic.AnthropicError && !(error instanceof Anthropic.APIError)) {
+      logError("ai.request.failed", {
+        model,
+        code: "unreadable",
+        reason: "parse_error",
+        ...extractErrorMeta(error),
+      });
+      return { ok: false, code: "unreadable" };
+    }
+    // Log structured metadata only; provider messages can echo request details.
+    const api = error instanceof Anthropic.APIError ? error : null;
+    logError("ai.request.failed", {
+      model,
+      ...(api?.status !== undefined ? { status: api.status } : {}),
+      ...(api?.type ? { type: api.type } : {}),
+      ...(api?.requestID ? { requestId: api.requestID } : {}),
+      ...extractErrorMeta(error),
+    });
     return { ok: false, code: "unavailable" };
   }
 }
