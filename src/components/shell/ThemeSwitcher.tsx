@@ -2,13 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/Icon";
+import { THEME_STORAGE_KEY } from "./bootScripts";
 
 type Theme = "dark" | "light" | "system";
-const KEY = "torqueline_theme";
 const EVENT = "torqueline-theme-change";
-
-/** Runs before paint (see layout.tsx) so the saved theme never flashes. */
-export const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem("${KEY}");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)}catch(e){}`;
 
 function apply(theme: Theme) {
   if (theme === "system") document.documentElement.removeAttribute("data-theme");
@@ -17,7 +14,7 @@ function apply(theme: Theme) {
 
 function readStored(): Theme {
   try {
-    const saved = localStorage.getItem(KEY);
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === "dark" || saved === "light") return saved;
   } catch { /* storage unavailable: follow the system */ }
   return "system";
@@ -38,7 +35,7 @@ export function ThemeSwitcher() {
   const choose = (next: Theme) => {
     setTheme(next);
     apply(next);
-    try { localStorage.setItem(KEY, next); } catch { /* not remembered */ }
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch { /* not remembered */ }
     window.dispatchEvent(new CustomEvent<Theme>(EVENT, { detail: next }));
   };
   const options: { value: Theme; label: string; icon: "moon" | "sun" | "monitor" }[] = [
