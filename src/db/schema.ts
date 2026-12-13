@@ -121,6 +121,7 @@ export const readings = pgTable("readings", {
 }, (t) => [
   tenantEquipmentFk("readings_equipment_fk", t.fleetId, t.equipmentId),
   index("readings_equipment_observed").on(t.equipmentId, t.observedAt),
+  index("readings_fleet_observed").on(t.fleetId, t.observedAt),
   check("readings_value_nonneg", sql`${t.value} >= 0`),
   check("readings_lower_has_note", sql`not ${t.confirmedLower} or length(coalesce(${t.note}, '')) > 0`),
 ]);
@@ -146,6 +147,7 @@ export const maintenanceSchedules = pgTable("maintenance_schedules", {
 }, (t) => [
   tenantEquipmentFk("schedules_equipment_fk", t.fleetId, t.equipmentId),
   index("schedules_equipment").on(t.equipmentId),
+  index("schedules_fleet").on(t.fleetId),
   check("schedules_has_trigger", sql`${t.mileageInterval} is not null or ${t.timeIntervalDays} is not null`),
   check("schedules_positive", sql`coalesce(${t.mileageInterval}, 1) > 0 and coalesce(${t.timeIntervalDays}, 1) > 0`),
 ]);
@@ -169,6 +171,8 @@ export const serviceRecords = pgTable("service_records", {
 }, (t) => [
   tenantEquipmentFk("service_equipment_fk", t.fleetId, t.equipmentId),
   index("service_equipment_date").on(t.equipmentId, t.date),
+  index("service_fleet_date").on(t.fleetId, t.date, t.createdAt),
+  index("service_fleet_schedule").on(t.fleetId, t.scheduleId),
   check("service_cost_nonneg", sql`coalesce(${t.cost}, 0) >= 0`),
 ]);
 
@@ -203,6 +207,8 @@ export const fuelLines = pgTable("fuel_lines", {
   foreignKey({ name: "fuel_lines_stop_fk", columns: [t.fleetId, t.stopId], foreignColumns: [fuelStops.fleetId, fuelStops.id] }).onDelete("cascade"),
   tenantEquipmentFk("fuel_lines_equipment_fk", t.fleetId, t.equipmentId),
   unique("fuel_lines_stop_product").on(t.stopId, t.product),
+  index("fuel_lines_fleet_equipment").on(t.fleetId, t.equipmentId),
+  index("fuel_lines_equipment").on(t.equipmentId),
   check("fuel_lines_nonneg", sql`${t.subtotal} >= 0 and coalesce(${t.gallons}, 0) >= 0 and coalesce(${t.pricePerGallon}, 0) >= 0`),
 ]);
 
@@ -221,6 +227,7 @@ export const diagnosticSessions = pgTable("diagnostic_sessions", {
   unique("diagnostic_sessions_fleet_id").on(t.fleetId, t.id),
   tenantEquipmentFk("diagnostic_equipment_fk", t.fleetId, t.equipmentId),
   index("diagnostic_sessions_fleet").on(t.fleetId, t.createdAt),
+  index("diagnostic_sessions_equipment").on(t.equipmentId),
 ]);
 
 /** The model conversation, append-only so prompt caching and replay stay valid. */
@@ -235,6 +242,7 @@ export const diagnosticTurns = pgTable("diagnostic_turns", {
 }, (t) => [
   foreignKey({ name: "diagnostic_turns_session_fk", columns: [t.fleetId, t.sessionId], foreignColumns: [diagnosticSessions.fleetId, diagnosticSessions.id] }).onDelete("cascade"),
   unique("diagnostic_turns_seq").on(t.sessionId, t.seq),
+  index("diagnostic_turns_fleet_session").on(t.fleetId, t.sessionId),
 ]);
 
 export const diagnosticCauses = pgTable("diagnostic_causes", {
@@ -256,6 +264,7 @@ export const diagnosticCauses = pgTable("diagnostic_causes", {
 }, (t) => [
   foreignKey({ name: "diagnostic_causes_session_fk", columns: [t.fleetId, t.sessionId], foreignColumns: [diagnosticSessions.fleetId, diagnosticSessions.id] }).onDelete("cascade"),
   index("diagnostic_causes_session").on(t.sessionId, t.rank),
+  index("diagnostic_causes_fleet_session").on(t.fleetId, t.sessionId),
 ]);
 
 /** Per-fleet daily AI request counter; the quota check and increment happen in one statement. */
@@ -263,7 +272,16 @@ export const aiUsage = pgTable("ai_usage", {
   fleetId: uuid("fleet_id").notNull().references(() => fleets.id, { onDelete: "cascade" }),
   day: date("day").notNull(),
   requests: integer("requests").notNull().default(0),
-}, (t) => [unique("ai_usage_fleet_day").on(t.fleetId, t.day)]);
+}, (t) => [
+  unique("ai_usage_fleet_day").on(t.fleetId, t.day),
+  index("ai_usage_day").on(t.day),
+]);
+
+/** Platform-wide daily AI request counter enforcing a hard global spend ceiling across all fleets. */
+export const aiGlobalUsage = pgTable("ai_global_usage", {
+  day: date("day").primaryKey(),
+  requests: integer("requests").notNull().default(0),
+});
 
 /**
  * Operating permits, registrations, and tax credentials attached to a specific unit.
@@ -289,6 +307,7 @@ export const permits = pgTable("permits", {
   tenantEquipmentFk("permits_equipment_fk", t.fleetId, t.equipmentId),
   index("permits_fleet_equipment").on(t.fleetId, t.equipmentId),
   index("permits_fleet_expiration").on(t.fleetId, t.expirationDate),
+  index("permits_renewed_from").on(t.renewedFromId),
   check("permits_fee_nonneg", sql`coalesce(${t.fee}, 0) >= 0`),
   check("permits_expiration_check", sql`(${t.permanent} and ${t.expirationDate} is null) or (not ${t.permanent} and ${t.expirationDate} is not null)`),
   check("permits_date_order", sql`${t.issueDate} is null or ${t.expirationDate} is null or ${t.expirationDate} >= ${t.issueDate}`),
@@ -321,6 +340,7 @@ export const insurancePolicies = pgTable("insurance_policies", {
   tenantEquipmentFk("insurance_equipment_fk", t.fleetId, t.equipmentId),
   index("insurance_fleet_equipment").on(t.fleetId, t.equipmentId),
   index("insurance_fleet_expiration").on(t.fleetId, t.expirationDate),
+  index("insurance_renewed_from").on(t.renewedFromId),
   check("insurance_amounts_nonneg", sql`coalesce(${t.coverageLimit}, 0) >= 0 and coalesce(${t.deductible}, 0) >= 0 and coalesce(${t.annualPremium}, 0) >= 0`),
   check("insurance_date_order", sql`${t.effectiveDate} is null or ${t.expirationDate} >= ${t.effectiveDate}`),
   check("insurance_no_self_renew", sql`${t.renewedFromId} is null or ${t.renewedFromId} <> ${t.id}`),
@@ -343,7 +363,28 @@ export const attachments = pgTable("attachments", {
   createdAt: createdAt(),
 }, (t) => [
   index("attachments_parent").on(t.fleetId, t.kind, t.parentId),
+  index("attachments_parent_created").on(t.fleetId, t.kind, t.parentId, t.createdAt),
   check("attachments_size", sql`${t.byteSize} > 0 and ${t.byteSize} <= 3000000`),
+]);
+
+/** Fixed-window Postgres rate-limit counters for auth, export, VIN decode, and burst protection. */
+export const rateLimits = pgTable("rate_limits", {
+  key: text("key").primaryKey(),
+  windowStart: timestamp("window_start", { withTimezone: true }).notNull().defaultNow(),
+  count: integer("count").notNull().default(1),
+}, (t) => [
+  index("rate_limits_window_start").on(t.windowStart),
+]);
+
+/** Dead-letter queue for bucket objects whose deletion failed during purge/clear, retried by the daily cron. */
+export const purgeFailedObjects = pgTable("purge_failed_objects", {
+  storageKey: text("storage_key").primaryKey(),
+  attempts: integer("attempts").notNull().default(1),
+  lastError: text("last_error"),
+  createdAt: createdAt(),
+  lastTriedAt: timestamp("last_tried_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  index("purge_failed_objects_tried").on(t.lastTriedAt),
 ]);
 
 export const accountState = pgEnum("account_state", ["closed", "deletion_scheduled"]);
