@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency } from "@/domain/format";
+import type { BoardSchedule } from "@/domain/workboard";
 import { ServiceRecordItem } from "@/components/fleet/ServiceRecordItem";
 import { ServiceRecordLine } from "@/components/fleet/ServiceRecordLine";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
@@ -13,6 +14,7 @@ import { listFleetSchedules } from "@/server/scheduleStore";
 import { listFleetServiceRecords } from "@/server/serviceStore";
 
 export const metadata: Metadata = { title: "Service records" };
+export const maxDuration = 300;
 const PAGE = 100;
 
 export default function RecordsPage({ searchParams }: PageProps<"/records">) {
@@ -31,20 +33,34 @@ const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) 
 async function Records({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
   const filter = { equipmentId: one(params.unit), from: one(params.from), to: one(params.to) };
-  const limit = Math.min(Number(one(params.limit)) || PAGE, 1000);
+  const rawPage = Number(one(params.page));
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const offset = (page - 1) * PAGE;
   const { fleetId } = await requireFleet();
   const db = getDb();
   const [units, scheduleRows, records] = await Promise.all([
-    listEquipment(db, fleetId), listFleetSchedules(db, fleetId), listFleetServiceRecords(db, fleetId, { ...filter, limit: limit + 1 }),
+    listEquipment(db, fleetId),
+    listFleetSchedules(db, fleetId),
+    listFleetServiceRecords(db, fleetId, { ...filter, limit: PAGE + 1, offset }),
   ]);
-  const more = records.length > limit;
-  const shown = records.slice(0, limit);
+  const more = records.length > PAGE;
+  const shown = records.slice(0, PAGE);
   const receipts = await latestAttachmentIds(db, fleetId, "service_receipt", shown.map((r) => r.id));
   const board = new Map(units.map((u) => [u.id, toBoardEquipment(u)]));
   const schedules = scheduleRows.map(toBoardSchedule);
+  const schedulesByUnit = new Map<string, BoardSchedule[]>();
+  for (const s of schedules) {
+    const list = schedulesByUnit.get(s.equipmentId);
+    if (list) list.push(s);
+    else schedulesByUnit.set(s.equipmentId, [s]);
+  }
   const total = shown.reduce((sum, r) => sum + (r.cost ?? 0), 0);
   const filtered = Boolean(filter.equipmentId || filter.from || filter.to);
-  const moreHref = `/records?${new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), limit: String(limit + PAGE) } as Record<string, string>)}`;
+  const baseParams = Object.fromEntries(Object.entries(filter).filter(([, v]) => v)) as Record<string, string>;
+  const pageHref = (nextPage: number) => {
+    const qs = new URLSearchParams(nextPage > 1 ? { ...baseParams, page: String(nextPage) } : baseParams).toString();
+    return qs ? `/records?${qs}` : "/records";
+  };
 
   return (
     <section aria-labelledby="records-title">
@@ -72,7 +88,10 @@ async function Records({ searchParams }: { searchParams: Promise<Record<string, 
 
       <div className="section-heading">
         <div>
-          <span className="section-eyebrow">{shown.length} {shown.length === 1 ? "record" : "records"} · {formatCurrency(total)}{more ? " shown so far" : ""}</span>
+          <span className="section-eyebrow">
+            {shown.length} {shown.length === 1 ? "record" : "records"} · {formatCurrency(total)}
+            {page > 1 || more ? ` · Page ${page}` : ""}
+          </span>
           <h3 id="records-title">{filtered ? "Matching services" : "All services, newest first"}</h3>
         </div>
       </div>
@@ -86,7 +105,7 @@ async function Records({ searchParams }: { searchParams: Promise<Record<string, 
             const unit = board.get(r.equipmentId) ?? null;
             return (
               <li key={r.id} className="border-b border-line px-2 py-2 last:border-b-0">
-                <ServiceRecordItem unit={unit} schedules={schedules} record={{ ...r, receiptId: receipts.get(r.id) ?? null }}>
+                <ServiceRecordItem unit={unit} schedules={schedulesByUnit.get(r.equipmentId) ?? []} record={{ ...r, receiptId: receipts.get(r.id) ?? null }}>
                   <ServiceRecordLine record={r} unitLabel={unit
                     ? <Link href={`/equipment/${r.equipmentId}`} className="text-accent font-mono">Unit {r.unitNumber}</Link>
                     : <span className="font-mono">Unit {r.unitNumber} (removed)</span>} />
@@ -96,7 +115,13 @@ async function Records({ searchParams }: { searchParams: Promise<Record<string, 
           })}
         </ul>
       )}
-      {more && <Link href={moreHref} className="btn btn-secondary btn-sm mt-4" scroll={false}>Show more</Link>}
+      {(page > 1 || more) && (
+        <nav className="mt-4 flex items-center gap-2" aria-label="Service records pagination">
+          {page > 1 && <Link href={pageHref(page - 1)} className="btn btn-secondary btn-sm">← Previous</Link>}
+          <span className="text-secondary text-xs">Page {page}</span>
+          {more && <Link href={pageHref(page + 1)} className="btn btn-secondary btn-sm">Next →</Link>}
+        </nav>
+      )}
     </section>
   );
 }

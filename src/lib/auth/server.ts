@@ -27,6 +27,7 @@ export interface SessionUser {
   id: string;
   email: string;
   name: string | null;
+  emailVerified?: boolean;
 }
 
 /**
@@ -41,5 +42,11 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
   const token = session?.session?.token;
   if (!user?.id || !token) return null;
   if (!(await sessionIsLive(getDb(), token))) return null;
-  return { id: user.id, email: user.email, name: user.name ?? null };
+  const verified = (user as { emailVerified?: unknown }).emailVerified;
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name ?? null,
+    ...(typeof verified === "boolean" ? { emailVerified: verified } : {}),
+  };
 });

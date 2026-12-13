@@ -25,7 +25,7 @@ async function signUp(page: Page, who: typeof admin) {
   await page.goto("/auth/sign-up");
   await page.getByLabel("Your name").fill(who.name);
   await page.getByLabel("Email").fill(who.email);
-  await page.getByLabel("Password").fill(who.password);
+  await page.getByLabel("Password", { exact: true }).fill(who.password);
   await page.getByRole("button", { name: "Create account" }).click();
   await page.waitForURL("**/dashboard", { timeout: 30_000 });
 }

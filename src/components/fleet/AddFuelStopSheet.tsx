@@ -51,6 +51,13 @@ function linesFrom(stop?: EditableFuelStop): Record<Product, Line> {
 export function AddFuelStopSheet({ open, onClose, tractors, reefers, existing }: {
   open: boolean; onClose: () => void; tractors: FuelUnitOption[]; reefers: FuelUnitOption[]; existing?: EditableFuelStop;
 }) {
+  if (!open) return null;
+  return <AddFuelStopSheetContent onClose={onClose} tractors={tractors} reefers={reefers} existing={existing} />;
+}
+
+function AddFuelStopSheetContent({ onClose, tractors, reefers, existing }: {
+  onClose: () => void; tractors: FuelUnitOption[]; reefers: FuelUnitOption[]; existing?: EditableFuelStop;
+}) {
   const defaultTruck = existing?.lines.find((l) => l.product !== "reefer")?.equipmentId
     ?? (tractors.length === 1 ? tractors[0].id : "");
   const defaultReefer = existing?.lines.find((l) => l.product === "reefer")?.equipmentId
@@ -89,7 +96,12 @@ export function AddFuelStopSheet({ open, onClose, tractors, reefers, existing }:
     }
     return { ...all, [p]: next };
   });
-  const products = (Object.keys(LABEL) as Product[]).filter((p) => (p === "reefer" ? reefers.length : tractors.length));
+  const hasTractors = tractors.length > 0;
+  const hasReefers = reefers.length > 0;
+  const products = useMemo(
+    () => (Object.keys(LABEL) as Product[]).filter((p) => (p === "reefer" ? hasReefers : hasTractors)),
+    [hasTractors, hasReefers],
+  );
   const total = useMemo(() => products.reduce((sum, p) => sum + Math.round((Number(lines[p].subtotal) || 0) * 100), 0) / 100, [lines, products]);
 
   async function submit(e: FormEvent) {
@@ -133,7 +145,7 @@ export function AddFuelStopSheet({ open, onClose, tractors, reefers, existing }:
   }
 
   return (
-    <Sheet open={open} onClose={close} title={existing ? "Edit fuel stop" : "Add fuel stop"}
+    <Sheet open={true} onClose={close} title={existing ? "Edit fuel stop" : "Add fuel stop"}
       footer={savedWithoutReceipt ? <button type="button" className="btn btn-primary" onClick={close}>Close</button> : <>
         <span className="text-secondary mr-auto self-center text-sm">Total <strong className="text-fg font-mono">{formatCurrency(total)}</strong></span>
         <button type="button" className="btn btn-ghost" onClick={close} disabled={scanning || pending}>Cancel</button>
@@ -300,7 +312,7 @@ export function AddFuelStopButton(props: { tractors: FuelUnitOption[]; reefers: 
   return (
     <>
       <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(true)}>+ Fuel stop</button>
-      <AddFuelStopSheet open={open} onClose={() => setOpen(false)} {...props} />
+      {open && <AddFuelStopSheet open onClose={() => setOpen(false)} {...props} />}
     </>
   );
 }

@@ -3,33 +3,157 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import * as schema from "@/db/schema";
 import { descriptor, modelYear, monthOf, standardServiceType } from "@/domain/anonymize";
 import type { AppDb } from "./fleetStore";
+import { extractErrorMeta, logError } from "./logger";
 import type { ObjectStore } from "./objectStore";
 
 type Tx = Parameters<Parameters<AppDb["transaction"]>[0]>[0];
+type PurgeStore = Pick<ObjectStore, "deletePrefix" | "delete" | "deleteMany">;
 
 /** What created_by becomes on rows that outlive their author (a fleet another owner keeps). */
 export const DELETED_USER = "deleted-user";
+
+const PREFIX_MARKER = "prefix:";
+const RETRY_DEAD_LETTER_LIMIT = 50;
 
 export interface PurgeSummary {
   /** Accounts purged by this run. */
   purged: number;
   /** Accounts whose purge failed and rolled back; the next run tries them again. */
   failed: number;
-  /** Bucket objects deleted, and those that couldn't be (logged; nothing in the database points at them any more). */
+  /** Bucket objects deleted, and those that couldn't be (logged & queued in purge_failed_objects). */
   filesDeleted: number;
   filesLeft: number;
 }
 
+function errorLabel(error: unknown): string {
+  const meta = extractErrorMeta(error);
+  const code = meta.causeCode ?? meta.errorCode;
+  return `${meta.errorName}${code ? ` (${code})` : ""}`.slice(0, 200);
+}
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, "\\$&");
+}
+
+async function recordFailedObjects(db: AppDb, keys: string[], lastError: string): Promise<void> {
+  if (!keys.length) return;
+  const now = new Date();
+  try {
+    for (const storageKey of keys) {
+      await db.insert(schema.purgeFailedObjects)
+        .values({ storageKey, attempts: 1, lastError, lastTriedAt: now })
+        .onConflictDoUpdate({
+          target: schema.purgeFailedObjects.storageKey,
+          set: {
+            attempts: sql`${schema.purgeFailedObjects.attempts} + 1`,
+            lastError,
+            lastTriedAt: now,
+          },
+        });
+    }
+  } catch (error) {
+    logError("account.purge.deadletter.write.failed", { ...extractErrorMeta(error) });
+  }
+}
+
+async function bumpFailedObjects(db: AppDb, keys: string[], lastError: string): Promise<void> {
+  if (!keys.length) return;
+  const now = new Date();
+  await db.update(schema.purgeFailedObjects)
+    .set({
+      attempts: sql`${schema.purgeFailedObjects.attempts} + 1`,
+      lastError,
+      lastTriedAt: now,
+    })
+    .where(inArray(schema.purgeFailedObjects.storageKey, keys));
+}
+
+async function retryFailedObjects(db: AppDb, store: PurgeStore, summary: PurgeSummary): Promise<void> {
+  const rows = await db.select({ storageKey: schema.purgeFailedObjects.storageKey })
+    .from(schema.purgeFailedObjects)
+    .orderBy(asc(schema.purgeFailedObjects.lastTriedAt))
+    .limit(RETRY_DEAD_LETTER_LIMIT);
+  if (!rows.length) return;
+
+  const prefixKeys: string[] = [];
+  const objectKeys: string[] = [];
+  for (const row of rows) {
+    if (row.storageKey.startsWith(PREFIX_MARKER)) prefixKeys.push(row.storageKey);
+    else objectKeys.push(row.storageKey);
+  }
+
+  for (const marker of prefixKeys) {
+    const prefix = marker.slice(PREFIX_MARKER.length);
+    try {
+      const r = await store.deletePrefix(prefix);
+      summary.filesDeleted += r.deleted;
+      if (r.failed === 0) {
+        await db.delete(schema.purgeFailedObjects).where(eq(schema.purgeFailedObjects.storageKey, marker));
+      } else {
+        summary.filesLeft += r.failed;
+        if (r.failedKeys?.length) {
+          await recordFailedObjects(db, r.failedKeys, "delete_failed");
+          await db.delete(schema.purgeFailedObjects).where(eq(schema.purgeFailedObjects.storageKey, marker));
+        } else {
+          await bumpFailedObjects(db, [marker], "delete_failed");
+        }
+      }
+    } catch (error) {
+      summary.filesLeft++;
+      await bumpFailedObjects(db, [marker], errorLabel(error));
+      logError("account.purge.deadletter.prefix.failed", { ...extractErrorMeta(error) });
+    }
+  }
+
+  if (objectKeys.length) {
+    if (store.deleteMany) {
+      try {
+        const res = await store.deleteMany(objectKeys);
+        const failedSet = new Set(res.failed);
+        const succeeded = objectKeys.filter((k) => !failedSet.has(k));
+        summary.filesDeleted += succeeded.length;
+        summary.filesLeft += res.failed.length;
+        if (succeeded.length) {
+          await db.delete(schema.purgeFailedObjects).where(inArray(schema.purgeFailedObjects.storageKey, succeeded));
+        }
+        if (res.failed.length) {
+          await bumpFailedObjects(db, res.failed, "delete_failed");
+        }
+        return;
+      } catch (error) {
+        logError("account.purge.deadletter.batch.failed", { ...extractErrorMeta(error) });
+        // Fall through to per-key retries below.
+      }
+    }
+    for (const key of objectKeys) {
+      try {
+        await store.delete(key);
+        summary.filesDeleted++;
+        await db.delete(schema.purgeFailedObjects).where(eq(schema.purgeFailedObjects.storageKey, key));
+      } catch (error) {
+        summary.filesLeft++;
+        await bumpFailedObjects(db, [key], errorLabel(error));
+      }
+    }
+  }
+}
+
 /**
- * Purges every account whose deletion came due. Each account is its own transaction, so one failure doesn't block
- * the rest; a purged account has no state row left, so re-running is safe and does nothing more.
+ * Purges due accounts (up to `batchLimit` per run) and retries previously stranded storage objects.
+ * Each account is its own transaction, so one failure doesn't block the rest; a purged account has no state
+ * row left, so re-running is safe and does nothing more.
  * Bucket objects go after the commit: a leftover object is unreachable, a rolled-back purge must keep its files.
  */
-export async function purgeDueAccounts(db: AppDb, store: Pick<ObjectStore, "deletePrefix">): Promise<PurgeSummary> {
+export async function purgeDueAccounts(db: AppDb, store: PurgeStore, batchLimit = 25): Promise<PurgeSummary> {
+  const summary: PurgeSummary = { purged: 0, failed: 0, filesDeleted: 0, filesLeft: 0 };
+  await retryFailedObjects(db, store, summary);
+
   const s = schema.accountStates;
   const due = await db.select({ userId: s.userId }).from(s)
-    .where(and(eq(s.state, "deletion_scheduled"), lte(s.purgeAfter, sql`now()`))).orderBy(asc(s.purgeAfter));
-  const summary: PurgeSummary = { purged: 0, failed: 0, filesDeleted: 0, filesLeft: 0 };
+    .where(and(eq(s.state, "deletion_scheduled"), lte(s.purgeAfter, sql`now()`)))
+    .orderBy(asc(s.purgeAfter))
+    .limit(Math.max(1, Math.floor(batchLimit)));
+
   for (const { userId } of due) {
     let fleetIds: string[];
     try {
@@ -39,22 +163,29 @@ export async function purgeDueAccounts(db: AppDb, store: Pick<ObjectStore, "dele
       summary.purged++;
     } catch (error) {
       summary.failed++;
-      const e = error as { name?: string; code?: string };
-      console.error(`account purge failed and rolled back: ${e?.name ?? typeof error}${e?.code ? ` (${e.code})` : ""}`);
+      logError("account.purge.rollback", { ...extractErrorMeta(error) });
       continue;
     }
     for (const fleetId of fleetIds) {
+      const prefix = `fleets/${fleetId}/`;
       try {
-        const r = await store.deletePrefix(`fleets/${fleetId}/`);
+        const r = await store.deletePrefix(prefix);
         summary.filesDeleted += r.deleted;
         summary.filesLeft += r.failed;
+        if (r.failed > 0) {
+          const toQueue = r.failedKeys?.length ? r.failedKeys : [`${PREFIX_MARKER}${prefix}`];
+          await recordFailedObjects(db, toQueue, "delete_failed");
+        }
       } catch (error) {
         summary.filesLeft++;
-        console.error(`account purge: listing a purged fleet's files failed: ${(error as Error)?.name ?? typeof error}`);
+        await recordFailedObjects(db, [`${PREFIX_MARKER}${prefix}`], errorLabel(error));
+        logError("account.purge.storage.list.failed", { ...extractErrorMeta(error) });
       }
     }
   }
-  if (summary.filesLeft) console.error(`account purge: ${summary.filesLeft} bucket objects could not be deleted; remove them by hand`);
+  if (summary.filesLeft) {
+    logError("account.purge.storage.leftover", { filesLeft: summary.filesLeft });
+  }
   return summary;
 }
 
@@ -74,6 +205,7 @@ async function purgeAccount(tx: Tx, userId: string): Promise<{ fleetIds: string[
   const viaMembership = await tx.select({ fleetId: m.fleetId }).from(m).where(eq(m.userId, userId));
   const viaOwner = await tx.select({ fleetId: schema.fleets.id }).from(schema.fleets).where(eq(schema.fleets.ownerUserId, userId));
   const purged: string[] = [];
+  const sharedFleetIds: string[] = [];
   for (const fleetId of new Set([...viaMembership, ...viaOwner].map((r) => r.fleetId))) {
     const owned = tx.select({ one: sql`1` }).from(schema.fleets).where(eq(schema.fleets.ownerUserId, m.userId));
     const others = await tx.select({ userId: m.userId, ownsFleet: sql<boolean>`exists (${owned})` }).from(m)
@@ -83,6 +215,7 @@ async function purgeAccount(tx: Tx, userId: string): Promise<{ fleetIds: string[
       purged.push(fleetId);
       continue;
     }
+    sharedFleetIds.push(fleetId);
     // Shared fleet: it stays with the other owners. owner_user_id is unique (it is how a first sign-in finds the
     // fleet it created), so it passes to an owner with no fleet of their own, or else to a placeholder no user id
     // can match. owner_email refreshes on the next member's visit.
@@ -92,8 +225,11 @@ async function purgeAccount(tx: Tx, userId: string): Promise<{ fleetIds: string[
   }
   if (purged.length) await tx.delete(schema.fleets).where(inArray(schema.fleets.id, purged));
 
-  for (const t of [schema.readings, schema.serviceRecords, schema.fuelStops, schema.diagnosticSessions, schema.attachments, schema.permits, schema.insurancePolicies]) {
-    await tx.update(t).set({ createdBy: DELETED_USER }).where(eq(t.createdBy, userId));
+  if (sharedFleetIds.length) {
+    for (const t of [schema.readings, schema.serviceRecords, schema.fuelStops, schema.diagnosticSessions, schema.attachments, schema.permits, schema.insurancePolicies]) {
+      await tx.update(t).set({ createdBy: DELETED_USER })
+        .where(and(inArray(t.fleetId, sharedFleetIds), eq(t.createdBy, userId)));
+    }
   }
   await tx.update(schema.fleets).set({ statusChangedBy: null }).where(eq(schema.fleets.statusChangedBy, userId));
   await tx.delete(m).where(eq(m.userId, userId));
@@ -107,9 +243,8 @@ async function purgeAccount(tx: Tx, userId: string): Promise<{ fleetIds: string[
  * Neon Auth has no self-service delete endpoint, so the user row goes directly; their session, account and member
  * rows cascade from it. Rows that only name the user don't cascade and Better Auth drops them only when used:
  * pending one-time tokens (a reset token's value is the user id; email codes are keyed by the address, alone or
- * after "<type>-otp-"), invitations sent to the address, and sessions they started as an impersonating admin.
- * Matching the address inside a token row is a substring match: another address ending in this one would lose a
- * pending code, which asking for a new one fixes.
+ * delimited by "-" such as "<type>-otp-<email>" or "change-email-otp-<email>-<new>"), invitations sent to the
+ * address, and sessions they started as an impersonating admin.
  */
 async function deleteAuthUser(tx: Tx, userId: string) {
   const [user] = (await tx.execute(sql`delete from neon_auth."user" where id = ${userId}::uuid returning email`) as unknown as { rows: { email: string }[] }).rows;
@@ -117,7 +252,14 @@ async function deleteAuthUser(tx: Tx, userId: string) {
   await tx.execute(sql`delete from neon_auth.verification where strpos(value, ${userId}) > 0`);
   if (!user?.email) return;
   const email = user.email.toLowerCase();
-  await tx.execute(sql`delete from neon_auth.verification where strpos(lower(identifier), ${email}) > 0 or strpos(lower(value), ${email}) > 0`);
+  const escaped = escapeLike(email);
+  await tx.execute(sql`
+    delete from neon_auth.verification
+    where lower(identifier) = ${email}
+       or lower(identifier) like ${`%-${escaped}`} escape '\'
+       or lower(identifier) like ${`%-${escaped}-%`} escape '\'
+       or lower(value) = ${email}
+  `);
   await tx.execute(sql`delete from neon_auth.invitation where lower(email) = ${email}`);
 }
 

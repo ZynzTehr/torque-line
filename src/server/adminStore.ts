@@ -1,7 +1,8 @@
-import { and, eq, gte, sql } from "drizzle-orm";
+import { eq, gte, sql } from "drizzle-orm";
+import { z } from "zod";
 import * as schema from "@/db/schema";
 import { can, isPlatformRole, type PlatformRole } from "@/domain/adminPermissions";
-import { isLastSuperAdmin, lockPlatformAdmins, toAccountState, type AccountState } from "./accountStore";
+import { accountStateOf, isLastSuperAdmin, lockPlatformAdmins, toAccountState, type AccountState } from "./accountStore";
 import type { AppDb, FleetStatus } from "./fleetStore";
 import { forbidden, invalid, notFound, type Failure } from "./result";
 
@@ -55,19 +56,28 @@ export async function listFleetsForAdmin(db: AppDb): Promise<AdminFleetRow[]> {
 export async function setFleetStatus(
   db: AppDb, actorUserId: string, input: { fleetId: string; status: FleetStatus; note?: string | null },
 ): Promise<{ ok: true } | Failure> {
-  if (!can(asAdmin(await platformRoleOf(db, actorUserId)), "setFleetStatus")) return forbidden();
-  if (input.status !== "active" && input.status !== "inactive") return invalid("Choose active or inactive.");
-  const [fleet] = await db.select({ owner: schema.fleets.ownerUserId }).from(schema.fleets)
-    .where(sql`${schema.fleets.id}::text = ${input.fleetId}`).limit(1);
-  if (!fleet) return notFound("That fleet");
-  if (fleet.owner === actorUserId && input.status === "inactive") return invalid("You can't deactivate your own fleet.");
-  await db.update(schema.fleets).set({
-    status: input.status,
-    statusNote: input.note?.trim().slice(0, 500) || null,
-    statusChangedAt: sql`now()`,
-    statusChangedBy: actorUserId,
-  }).where(and(eq(schema.fleets.id, input.fleetId)));
-  return { ok: true };
+  return db.transaction(async (tx) => {
+    await lockPlatformAdmins(tx);
+    const actorRole = await platformRoleOf(tx, actorUserId);
+    if (!can(asAdmin(actorRole), "setFleetStatus")) return forbidden();
+    if (await accountStateOf(tx, actorUserId)) return forbidden();
+    if (input.status !== "active" && input.status !== "inactive") return invalid("Choose active or inactive.");
+    if (!z.uuid().safeParse(input.fleetId).success) return notFound("That fleet");
+    const [fleet] = await tx.select({ owner: schema.fleets.ownerUserId }).from(schema.fleets)
+      .where(eq(schema.fleets.id, input.fleetId)).limit(1);
+    if (!fleet) return notFound("That fleet");
+    if (fleet.owner === actorUserId && input.status === "inactive") return invalid("You can't deactivate your own fleet.");
+    if (actorRole === "support" && input.status === "inactive" && (await platformRoleOf(tx, fleet.owner)) === "super") {
+      return forbidden();
+    }
+    await tx.update(schema.fleets).set({
+      status: input.status,
+      statusNote: input.note?.trim().slice(0, 500) || null,
+      statusChangedAt: sql`now()`,
+      statusChangedBy: actorUserId,
+    }).where(eq(schema.fleets.id, input.fleetId));
+    return { ok: true };
+  });
 }
 
 export interface PlatformAdminRow {
@@ -91,8 +101,8 @@ export async function listPlatformAdmins(db: AppDb): Promise<PlatformAdminRow[]>
 }
 
 /**
- * Runs an admin-management change for `actorUserId`. The actor's role is read after locking every admin row, so
- * two super admins demoting each other at once can't both succeed: the second finds it is no longer a super admin.
+ * Runs an admin-management change for `actorUserId`. The actor's role and account state are read after locking every
+ * admin row, so two super admins demoting each other at once can't both succeed and a closed admin can't act.
  */
 async function managingAdmins(
   db: AppDb, actorUserId: string, change: (tx: AppDb) => Promise<{ ok: true } | Failure>,
@@ -100,6 +110,7 @@ async function managingAdmins(
   return db.transaction(async (tx) => {
     await lockPlatformAdmins(tx);
     if (!can(asAdmin(await platformRoleOf(tx, actorUserId)), "manageAdmins")) return forbidden();
+    if (await accountStateOf(tx, actorUserId)) return forbidden();
     return change(tx);
   });
 }

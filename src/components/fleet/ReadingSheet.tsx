@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { recordReadingAction } from "@/app/(app)/actions";
 import { readMeterAction } from "@/app/(app)/ai-actions";
 import { PhotoButton, ReceiptPreview, useHeldPhoto } from "./PhotoButton";
@@ -25,25 +25,50 @@ interface AiReadingResult {
 
 /** Enter a meter reading. A lower value is never saved without an explicit, explained confirmation. */
 export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; open: boolean; onClose: () => void }) {
+  if (!open) return null;
+  return <ReadingSheetContent key={unit.id} unit={unit} onClose={onClose} />;
+}
+
+function ReadingSheetContent({ unit, onClose }: { unit: BoardEquipment; onClose: () => void }) {
   const hours = unit.type === "reefer";
   const suffix = hours ? "hrs" : "mi";
   const current = hours ? unit.currentHours : unit.currentMileage;
   const [value, setValue] = useState("");
+  const [fromPhoto, setFromPhoto] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [lower, setLower] = useState<{ current: number; next: number } | null>(null);
   const [note, setNote] = useState("");
   const [aiResult, setAiResult] = useState<AiReadingResult | null>(null);
+  const scanSeqRef = useRef(0);
   const { preview, hold: holdPhoto } = useHeldPhoto();
   const { pending, error, setError, clearError, run } = useAction();
   const { toast } = useToast();
 
-  const reset = () => { setValue(""); setLower(null); setNote(""); clearError(); setAiResult(null); holdPhoto(null); };
+  useEffect(() => () => {
+    scanSeqRef.current += 1;
+  }, []);
+
+  const reset = () => {
+    scanSeqRef.current += 1;
+    setScanning(false);
+    setValue("");
+    setFromPhoto(false);
+    setLower(null);
+    setNote("");
+    clearError();
+    setAiResult(null);
+    holdPhoto(null);
+  };
   const close = () => { reset(); onClose(); };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (scanning) return;
     const numericValue = Number(value);
     const result = await run(() => recordReadingAction({
-      equipmentId: unit.id, value: numericValue,
+      equipmentId: unit.id,
+      value: numericValue,
+      fromPhoto,
       ...(lower ? { confirmLower: true, note } : {}),
     }));
     if (!result) return;
@@ -57,10 +82,10 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
   }
 
   return (
-    <Sheet open={open} onClose={close} title={`Update reading · Unit ${unit.unitNumber}`}
+    <Sheet open={true} onClose={close} title={`Update reading · Unit ${unit.unitNumber}`}
       footer={<>
-        <button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>
-        <button type="submit" form="reading-form" className="btn btn-primary" disabled={pending || !value || (lower !== null && !note.trim())}>
+        <button type="button" className="btn btn-ghost" onClick={close} disabled={pending}>Cancel</button>
+        <button type="submit" form="reading-form" className="btn btn-primary" disabled={scanning || pending || !value || (lower !== null && !note.trim())}>
           {lower ? "Save anyway" : "Save reading"}
         </button>
       </>}>
@@ -75,18 +100,30 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
           label={hours ? "Read hours from photo" : "Read odometer from photo"}
           onError={setError}
           onPhoto={async (photo) => {
+            const seq = ++scanSeqRef.current;
             clearError();
             setAiResult(null);
+            setFromPhoto(false);
             holdPhoto(photo);
-            const form = new FormData();
-            form.set("equipmentId", unit.id);
-            form.set("photo", photo);
-            const r = await readMeterAction(form);
-            if (!r.ok) { setError(r.message); return; }
-            setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
-            if (r.value != null) {
-              setValue(String(r.value));
-              setLower(null);
+            setScanning(true);
+            try {
+              const form = new FormData();
+              form.set("equipmentId", unit.id);
+              form.set("photo", photo);
+              const r = await readMeterAction(form);
+              if (scanSeqRef.current !== seq) return;
+              if (!r.ok) { setError(r.message); return; }
+              setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
+              if (r.value != null) {
+                setValue(String(r.value));
+                setFromPhoto(true);
+                setLower(null);
+              }
+            } catch (err) {
+              if (scanSeqRef.current !== seq) return;
+              throw err;
+            } finally {
+              if (scanSeqRef.current === seq) setScanning(false);
             }
           }}
         />
@@ -95,7 +132,14 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
           savedId={null}
           alt="Meter photo"
           caption="Meter photo"
-          onRemove={() => { holdPhoto(null); setAiResult(null); clearError(); }}
+          onRemove={() => {
+            scanSeqRef.current += 1;
+            setScanning(false);
+            setFromPhoto(false);
+            holdPhoto(null);
+            setAiResult(null);
+            clearError();
+          }}
         />
         {aiResult && (
           <div
@@ -125,14 +169,15 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
         <div className="form-group">
           <label className="form-label" htmlFor="reading-value">{hours ? "Engine hours" : "Odometer"}</label>
           <input id="reading-value" className="form-input font-mono" inputMode="numeric" pattern="[0-9]*" required
-            value={value} onChange={(e) => { setValue(e.target.value.replace(/\D/g, "")); setLower(null); }} />
+            disabled={scanning || pending}
+            value={value} onChange={(e) => { setValue(e.target.value.replace(/\D/g, "")); setFromPhoto(false); setLower(null); }} />
         </div>
         {lower && (
           <div role="alert" className="alert-item alert-item-yellow flex-col items-start gap-2">
             <strong>This reading is lower than the one on file.</strong>
             <span className="text-sm">New {formatMileage(lower.next)} {suffix}, on file {formatMileage(lower.current)} {suffix}. That usually means a typo. If the odometer was replaced or rolled over, say so below.</span>
             <label className="form-label mt-1" htmlFor="reading-note">Reason</label>
-            <input id="reading-note" className="form-input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Odometer replaced at 482,150" />
+            <input id="reading-note" className="form-input" disabled={scanning || pending} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Odometer replaced at 482,150" />
           </div>
         )}
         {error && <p role="alert" className="text-danger text-sm">{error}</p>}

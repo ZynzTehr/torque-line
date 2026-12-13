@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
-import { PHOTO_READ_ERROR, useAction } from "@/components/ui/useAction";
+import { NETWORK_ERROR, PHOTO_READ_ERROR, useAction } from "@/components/ui/useAction";
 import { resizeImage } from "@/lib/resizeImage";
 
 /**
@@ -22,23 +22,36 @@ export function PhotoButton({
 }) {
   const { pending: busy, error, setError, run } = useAction();
   const [dragging, setDragging] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const handleFile = async (file: File | undefined) => {
     if (!file || busy) return;
-    let failed = false;
+    let failureMessage: string | null = null;
     await run(async () => {
+      let resized: File;
       try {
-        const resized = await resizeImage(file);
-        await onPhoto(resized);
-      } catch (err) {
-        failed = true;
-        throw err;
+        resized = await resizeImage(file);
+      } catch {
+        failureMessage = PHOTO_READ_ERROR;
+        return;
       }
-    }, PHOTO_READ_ERROR);
-    if (failed && onError) {
-      setError(null);
-      onError(PHOTO_READ_ERROR);
-    }
+      if (!mountedRef.current) return;
+      try {
+        await onPhoto(resized);
+      } catch {
+        failureMessage = NETWORK_ERROR;
+      }
+    });
+    if (!mountedRef.current || !failureMessage) return;
+    if (onError) onError(failureMessage);
+    else setError(failureMessage);
   };
 
   const onDragOver = (e: DragEvent) => {

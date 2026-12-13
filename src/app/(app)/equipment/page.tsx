@@ -4,7 +4,7 @@ import Link from "next/link";
 import { getDb } from "@/db";
 import { getStalenessClass, getStalenessLabel } from "@/domain/format";
 import { equipmentReading } from "@/domain/maintenance";
-import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
+import { buildWorkboard, compareUnitNumber, type BoardSchedule } from "@/domain/workboard";
 import { AddEquipmentButton, UnitRow } from "@/components/fleet/UnitActions";
 import { UNIT_TYPE_LABEL, UnitThumb } from "@/components/fleet/UnitThumb";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
@@ -14,6 +14,7 @@ import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
 import { listFleetSchedules } from "@/server/scheduleStore";
 
 export const metadata: Metadata = { title: "Equipment" };
+export const maxDuration = 300;
 
 export default function EquipmentPage() {
   return (
@@ -34,6 +35,12 @@ async function EquipmentList() {
     .map(toBoardEquipment)
     .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
   const schedules = scheduleRows.map(toBoardSchedule);
+  const schedulesByUnit = new Map<string, BoardSchedule[]>();
+  for (const s of schedules) {
+    const list = schedulesByUnit.get(s.equipmentId);
+    if (list) list.push(s);
+    else schedulesByUnit.set(s.equipmentId, [s]);
+  }
   const photos = await latestAttachmentIds(db, fleetId, "unit_photo", units.map((u) => u.id));
   const statusById = new Map(buildWorkboard(units, schedules).register.map((r) => [r.equipment.id, r.status]));
 
@@ -51,7 +58,7 @@ async function EquipmentList() {
             const status = statusById.get(u.id)!;
             return (
               <li key={u.id} className="card !p-2 md:!p-3">
-                <UnitRow unit={u} schedules={schedules}>
+                <UnitRow unit={u} schedules={schedulesByUnit.get(u.id) ?? []}>
                   <Link href={`/equipment/${u.id}`} className="flex min-w-0 items-center gap-3 px-1 py-1">
                     <UnitThumb photoId={photos.get(u.id)} unitNumber={u.unitNumber} type={u.type} size="sm" />
                     <span className="min-w-0 flex-1">

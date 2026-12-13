@@ -31,6 +31,16 @@ export async function isFleetEmpty(db: DbLike, fleetId: string): Promise<boolean
   return eqRow.length === 0 && fuelRow.length === 0 && polRow.length === 0;
 }
 
+const BATCH_SIZE = 500;
+
+function chunk<T>(items: readonly T[], size = BATCH_SIZE): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
 /**
  * Commit a FleetPulse backup (or the built-in 15-unit sample fleet) into an empty Torqueline fleet
  * in one transaction. Photos are uploaded separately afterwards through attachReceiptAction.
@@ -52,6 +62,11 @@ export async function importLegacyBackup(
   }
 
   return db.transaction(async (tx) => {
+    await tx.select({ id: schema.fleets.id })
+      .from(schema.fleets)
+      .where(eq(schema.fleets.id, actor.fleetId))
+      .for("update");
+
     if (!(await isFleetEmpty(tx, actor.fleetId))) {
       return {
         ok: false as const,
@@ -68,147 +83,181 @@ export async function importLegacyBackup(
       insurancePolicies: {},
     };
     const scheduleIds: Record<number, string> = {};
+    const fallbackNow = new Date();
 
-    for (const eqItem of plan.equipment) {
-      const observedAt = eqItem.readingUpdatedAt ? new Date(eqItem.readingUpdatedAt) : null;
-      const [inserted] = await tx.insert(schema.equipment).values({
-        fleetId: actor.fleetId,
-        unitNumber: eqItem.unitNumber,
-        normalizedUnitNumber: eqItem.normalizedUnitNumber,
-        type: eqItem.type,
-        year: eqItem.year,
-        make: eqItem.make,
-        model: eqItem.model,
-        engineSize: eqItem.engineSize,
-        vin: eqItem.vin,
-        currentMileage: eqItem.currentMileage,
-        currentHours: eqItem.currentHours,
-        readingUpdatedAt: observedAt,
-        notes: eqItem.notes,
-      }).returning({ id: schema.equipment.id });
-
-      idMap.equipment[eqItem.refIndex] = inserted.id;
-
-      if (eqItem.type === "tractor" && eqItem.currentMileage != null) {
-        await tx.insert(schema.readings).values({
+    const readingRows: (typeof schema.readings.$inferInsert)[] = [];
+    for (const batch of chunk(plan.equipment)) {
+      const inserted = await tx.insert(schema.equipment).values(
+        batch.map((eqItem) => ({
           fleetId: actor.fleetId,
-          equipmentId: inserted.id,
-          kind: "odometer",
-          value: eqItem.currentMileage,
-          observedAt: observedAt ?? new Date(),
-          source: "manual",
-          createdBy: actor.userId,
-        });
-      } else if (eqItem.type === "reefer" && eqItem.currentHours != null) {
-        await tx.insert(schema.readings).values({
-          fleetId: actor.fleetId,
-          equipmentId: inserted.id,
-          kind: "hours",
-          value: eqItem.currentHours,
-          observedAt: observedAt ?? new Date(),
-          source: "manual",
-          createdBy: actor.userId,
-        });
+          unitNumber: eqItem.unitNumber,
+          normalizedUnitNumber: eqItem.normalizedUnitNumber,
+          type: eqItem.type,
+          year: eqItem.year,
+          make: eqItem.make,
+          model: eqItem.model,
+          engineSize: eqItem.engineSize,
+          vin: eqItem.vin,
+          currentMileage: eqItem.currentMileage,
+          currentHours: eqItem.currentHours,
+          readingUpdatedAt: eqItem.readingUpdatedAt ? new Date(eqItem.readingUpdatedAt) : null,
+          notes: eqItem.notes,
+        })),
+      ).returning({ id: schema.equipment.id });
+
+      for (let i = 0; i < batch.length; i++) {
+        const eqItem = batch[i];
+        const equipmentId = inserted[i].id;
+        idMap.equipment[eqItem.refIndex] = equipmentId;
+        const observedAt = eqItem.readingUpdatedAt ? new Date(eqItem.readingUpdatedAt) : fallbackNow;
+        if (eqItem.type === "tractor" && eqItem.currentMileage != null) {
+          readingRows.push({
+            fleetId: actor.fleetId,
+            equipmentId,
+            kind: "odometer",
+            value: eqItem.currentMileage,
+            observedAt,
+            source: "manual",
+            createdBy: actor.userId,
+          });
+        } else if (eqItem.type === "reefer" && eqItem.currentHours != null) {
+          readingRows.push({
+            fleetId: actor.fleetId,
+            equipmentId,
+            kind: "hours",
+            value: eqItem.currentHours,
+            observedAt,
+            source: "manual",
+            createdBy: actor.userId,
+          });
+        }
       }
     }
 
-    for (const s of plan.schedules) {
-      const equipmentId = idMap.equipment[s.equipmentRefIndex];
-      const [inserted] = await tx.insert(schema.maintenanceSchedules).values({
-        fleetId: actor.fleetId,
-        equipmentId,
-        name: s.name,
-        category: s.category,
-        description: s.description,
-        mileageInterval: s.mileageInterval,
-        timeIntervalDays: s.timeIntervalDays,
-        lastServiceMileage: s.lastServiceMileage,
-        lastServiceDate: s.lastServiceDate,
-        enabled: s.enabled,
-        source: "manual",
-      }).returning({ id: schema.maintenanceSchedules.id });
-      scheduleIds[s.refIndex] = inserted.id;
+    for (const batch of chunk(readingRows)) {
+      await tx.insert(schema.readings).values(batch).returning({ id: schema.readings.id });
     }
 
-    for (const r of plan.serviceRecords) {
-      const equipmentId = idMap.equipment[r.equipmentRefIndex];
-      const scheduleId = r.scheduleRefIndex != null ? scheduleIds[r.scheduleRefIndex] ?? null : null;
-      const [inserted] = await tx.insert(schema.serviceRecords).values({
-        fleetId: actor.fleetId,
-        equipmentId,
-        scheduleId,
-        date: r.date,
-        serviceType: r.serviceType,
-        mileage: r.mileage,
-        hours: r.hours,
-        cost: r.cost,
-        shop: r.shop,
-        notes: r.notes,
-        createdBy: actor.userId,
-      }).returning({ id: schema.serviceRecords.id });
-      idMap.serviceRecords[r.refIndex] = inserted.id;
-    }
-
-    for (const stop of plan.fuelStops) {
-      const [insertedStop] = await tx.insert(schema.fuelStops).values({
-        fleetId: actor.fleetId,
-        date: stop.date,
-        station: stop.station,
-        notes: stop.notes,
-        total: stop.total,
-        createdBy: actor.userId,
-      }).returning({ id: schema.fuelStops.id });
-      idMap.fuelStops[stop.refIndex] = insertedStop.id;
-
-      await tx.insert(schema.fuelLines).values(
-        stop.lines.map((line) => ({
+    for (const batch of chunk(plan.schedules)) {
+      const inserted = await tx.insert(schema.maintenanceSchedules).values(
+        batch.map((s) => ({
           fleetId: actor.fleetId,
-          stopId: insertedStop.id,
-          equipmentId: idMap.equipment[line.equipmentRefIndex],
-          product: line.product,
-          gallons: line.gallons,
-          pricePerGallon: line.pricePerGallon,
-          subtotal: line.subtotal,
-          odometer: line.odometer,
-          hours: line.hours,
+          equipmentId: idMap.equipment[s.equipmentRefIndex],
+          name: s.name,
+          category: s.category,
+          description: s.description,
+          mileageInterval: s.mileageInterval,
+          timeIntervalDays: s.timeIntervalDays,
+          lastServiceMileage: s.lastServiceMileage,
+          lastServiceDate: s.lastServiceDate,
+          enabled: s.enabled,
+          source: "manual" as const,
         })),
-      );
+      ).returning({ id: schema.maintenanceSchedules.id });
+      for (let i = 0; i < batch.length; i++) {
+        scheduleIds[batch[i].refIndex] = inserted[i].id;
+      }
     }
 
-    for (const p of plan.permits) {
-      const [inserted] = await tx.insert(schema.permits).values({
-        fleetId: actor.fleetId,
-        equipmentId: idMap.equipment[p.equipmentRefIndex],
-        permitType: p.permitType,
-        permitNumber: p.permitNumber,
-        jurisdiction: p.jurisdiction,
-        issueDate: p.issueDate,
-        expirationDate: p.expirationDate,
-        permanent: p.permanent,
-        fee: p.fee,
-        notes: p.notes,
-        createdBy: actor.userId,
-      }).returning({ id: schema.permits.id });
-      idMap.permits[p.refIndex] = inserted.id;
+    for (const batch of chunk(plan.serviceRecords)) {
+      const inserted = await tx.insert(schema.serviceRecords).values(
+        batch.map((r) => ({
+          fleetId: actor.fleetId,
+          equipmentId: idMap.equipment[r.equipmentRefIndex],
+          scheduleId: r.scheduleRefIndex != null ? scheduleIds[r.scheduleRefIndex] ?? null : null,
+          date: r.date,
+          serviceType: r.serviceType,
+          mileage: r.mileage,
+          hours: r.hours,
+          cost: r.cost,
+          shop: r.shop,
+          notes: r.notes,
+          createdBy: actor.userId,
+        })),
+      ).returning({ id: schema.serviceRecords.id });
+      for (let i = 0; i < batch.length; i++) {
+        idMap.serviceRecords[batch[i].refIndex] = inserted[i].id;
+      }
     }
 
-    for (const pol of plan.insurancePolicies) {
-      const [inserted] = await tx.insert(schema.insurancePolicies).values({
-        fleetId: actor.fleetId,
-        equipmentId: pol.equipmentRefIndex != null ? idMap.equipment[pol.equipmentRefIndex] : null,
-        coverageType: pol.coverageType,
-        carrier: pol.carrier,
-        policyNumber: pol.policyNumber,
-        broker: pol.broker,
-        coverageLimit: pol.coverageLimit,
-        deductible: pol.deductible,
-        annualPremium: pol.annualPremium,
-        effectiveDate: pol.effectiveDate,
-        expirationDate: pol.expirationDate,
-        notes: pol.notes,
-        createdBy: actor.userId,
-      }).returning({ id: schema.insurancePolicies.id });
-      idMap.insurancePolicies[pol.refIndex] = inserted.id;
+    const fuelLineRows: (typeof schema.fuelLines.$inferInsert)[] = [];
+    for (const batch of chunk(plan.fuelStops)) {
+      const insertedStops = await tx.insert(schema.fuelStops).values(
+        batch.map((stop) => ({
+          fleetId: actor.fleetId,
+          date: stop.date,
+          station: stop.station,
+          notes: stop.notes,
+          total: stop.total,
+          createdBy: actor.userId,
+        })),
+      ).returning({ id: schema.fuelStops.id });
+      for (let i = 0; i < batch.length; i++) {
+        const stop = batch[i];
+        const stopId = insertedStops[i].id;
+        idMap.fuelStops[stop.refIndex] = stopId;
+        for (const line of stop.lines) {
+          fuelLineRows.push({
+            fleetId: actor.fleetId,
+            stopId,
+            equipmentId: idMap.equipment[line.equipmentRefIndex],
+            product: line.product,
+            gallons: line.gallons,
+            pricePerGallon: line.pricePerGallon,
+            subtotal: line.subtotal,
+            odometer: line.odometer,
+            hours: line.hours,
+          });
+        }
+      }
+    }
+
+    for (const batch of chunk(fuelLineRows)) {
+      await tx.insert(schema.fuelLines).values(batch).returning({ id: schema.fuelLines.id });
+    }
+
+    for (const batch of chunk(plan.permits)) {
+      const inserted = await tx.insert(schema.permits).values(
+        batch.map((p) => ({
+          fleetId: actor.fleetId,
+          equipmentId: idMap.equipment[p.equipmentRefIndex],
+          permitType: p.permitType,
+          permitNumber: p.permitNumber,
+          jurisdiction: p.jurisdiction,
+          issueDate: p.issueDate,
+          expirationDate: p.expirationDate,
+          permanent: p.permanent,
+          fee: p.fee,
+          notes: p.notes,
+          createdBy: actor.userId,
+        })),
+      ).returning({ id: schema.permits.id });
+      for (let i = 0; i < batch.length; i++) {
+        idMap.permits[batch[i].refIndex] = inserted[i].id;
+      }
+    }
+
+    for (const batch of chunk(plan.insurancePolicies)) {
+      const inserted = await tx.insert(schema.insurancePolicies).values(
+        batch.map((pol) => ({
+          fleetId: actor.fleetId,
+          equipmentId: pol.equipmentRefIndex != null ? idMap.equipment[pol.equipmentRefIndex] : null,
+          coverageType: pol.coverageType,
+          carrier: pol.carrier,
+          policyNumber: pol.policyNumber,
+          broker: pol.broker,
+          coverageLimit: pol.coverageLimit,
+          deductible: pol.deductible,
+          annualPremium: pol.annualPremium,
+          effectiveDate: pol.effectiveDate,
+          expirationDate: pol.expirationDate,
+          notes: pol.notes,
+          createdBy: actor.userId,
+        })),
+      ).returning({ id: schema.insurancePolicies.id });
+      for (let i = 0; i < batch.length; i++) {
+        idMap.insurancePolicies[batch[i].refIndex] = inserted[i].id;
+      }
     }
 
     if (options?.markSample) {

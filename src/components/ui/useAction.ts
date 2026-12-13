@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 export const NETWORK_ERROR = "We couldn't reach the server. Check your connection and try again.";
 export const PHOTO_READ_ERROR = "That photo couldn't be read. Try a JPEG, or enter it manually.";
@@ -10,6 +10,7 @@ export const PHOTO_READ_ERROR = "That photo couldn't be read. Try a JPEG, or ent
  * (dropped connections, undecodable photos, server exceptions) so actions never fail silently.
  */
 export function useAction() {
+  const inFlight = useRef(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,6 +18,7 @@ export function useAction() {
     fn: () => Promise<T>,
     fallbackMessage = NETWORK_ERROR,
   ): Promise<T | undefined> => {
+    inFlight.current += 1;
     setPending(true);
     setError(null);
     try {
@@ -25,7 +27,8 @@ export function useAction() {
       setError(fallbackMessage);
       return undefined;
     } finally {
-      setPending(false);
+      inFlight.current = Math.max(0, inFlight.current - 1);
+      if (inFlight.current === 0) setPending(false);
     }
   }, []);
 

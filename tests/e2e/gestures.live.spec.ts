@@ -25,7 +25,7 @@ test("phone gestures: sheet swipe-down, section swipe, row swipe actions", async
   await page.goto("/auth/sign-up");
   await page.getByLabel("Your name").fill("Phone Test");
   await page.getByLabel("Email").fill(`e2e+p${stamp}@example.com`);
-  await page.getByLabel("Password").fill(`Torque-${stamp}!`);
+  await page.getByLabel("Password", { exact: true }).fill(`Torque-${stamp}!`);
   await page.getByRole("button", { name: "Create account" }).click();
   await page.waitForURL("**/dashboard", { timeout: 30_000 });
 

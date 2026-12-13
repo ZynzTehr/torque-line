@@ -31,8 +31,8 @@ export function UnitActions({ unit, schedules, scheduleId, show = ["reading", "s
           <button type="button" className={cls} onClick={() => setSheet("service")}>Log service</button>
         )}
       </div>
-      <ReadingSheet unit={unit} open={sheet === "reading"} onClose={() => setSheet(null)} />
-      <LogServiceSheet unit={unit} schedules={schedules} scheduleId={scheduleId} open={sheet === "service"} onClose={() => setSheet(null)} />
+      {sheet === "reading" && <ReadingSheet unit={unit} open onClose={() => setSheet(null)} />}
+      {sheet === "service" && <LogServiceSheet unit={unit} schedules={schedules} scheduleId={scheduleId} open onClose={() => setSheet(null)} />}
     </>
   );
 }
@@ -49,8 +49,8 @@ export function UnitRow({ unit, schedules, children }: { unit: BoardEquipment; s
   return (
     <>
       <SwipeRow label={`Unit ${unit.unitNumber}`} actions={actions}>{children}</SwipeRow>
-      <ReadingSheet unit={unit} open={sheet === "reading"} onClose={() => setSheet(null)} />
-      <LogServiceSheet unit={unit} schedules={schedules} open={sheet === "service"} onClose={() => setSheet(null)} />
+      {sheet === "reading" && <ReadingSheet unit={unit} open onClose={() => setSheet(null)} />}
+      {sheet === "service" && <LogServiceSheet unit={unit} schedules={schedules} open onClose={() => setSheet(null)} />}
     </>
   );
 }
@@ -60,7 +60,7 @@ export function AddEquipmentButton({ label = "Add unit", primary = false }: { la
   return (
     <>
       <button type="button" className={`btn ${primary ? "btn-primary" : "btn-ghost btn-sm"}`} onClick={() => setOpen(true)}>+ {label}</button>
-      <AddEquipmentSheet open={open} onClose={() => setOpen(false)} />
+      {open && <AddEquipmentSheet open onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -103,8 +103,8 @@ export function UnitManage({ unit }: { unit: EditableUnit }) {
         <button type="button" className="btn btn-ghost btn-sm text-danger" onClick={() => { setMode("archive"); clearError(); setSheet("remove"); }}>Remove unit</button>
       </div>
       {error && sheet !== "remove" && <p role="alert" className="text-danger text-xs">{error}</p>}
-      <AddEquipmentSheet existing={unit} open={sheet === "edit"} onClose={() => setSheet(null)} />
-      <Sheet open={sheet === "remove"} onClose={closeRemove} title={`Remove unit ${unit.unitNumber}?`}
+      {sheet === "edit" && <AddEquipmentSheet existing={unit} open onClose={() => setSheet(null)} />}
+      {sheet === "remove" && <Sheet open onClose={closeRemove} title={`Remove unit ${unit.unitNumber}?`}
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={closeRemove}>Keep it</button>
           <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
@@ -159,7 +159,7 @@ export function UnitManage({ unit }: { unit: EditableUnit }) {
 
           {error && <p role="alert" className="text-danger text-sm">{error}</p>}
         </div>
-      </Sheet>
+      </Sheet>}
     </>
   );
 }

@@ -7,6 +7,7 @@
   --color-base: var(--bg-base);
   --color-surface: var(--bg-surface);
   --color-surface-hover: var(--bg-surface-hover);
+  --color-surface-muted: var(--bg-surface-hover);
   --color-elevated: var(--bg-elevated);
   --color-card: var(--bg-card);
   --color-input: var(--bg-input);

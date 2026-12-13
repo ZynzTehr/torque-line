@@ -25,6 +25,7 @@ import { listSchedules } from "@/server/scheduleStore";
 import { listServiceRecords } from "@/server/serviceStore";
 
 export const metadata: Metadata = { title: "Unit" };
+export const maxDuration = 300;
 
 export default function UnitPage({ params }: PageProps<"/equipment/[id]">) {
   return (
@@ -51,14 +52,14 @@ async function UnitDetail({ params }: { params: Promise<{ id: string }> }) {
   const db = getDb();
   const row = await getEquipment(db, fleetId, id);
   if (!row) notFound();
-  const [scheduleRows, records, costs, permitRows, policyRows] = await Promise.all([
+  const [scheduleRows, records, permitRows, policyRows] = await Promise.all([
     listSchedules(db, fleetId, id),
     listServiceRecords(db, fleetId, id),
-    unitCostSummary(db, fleetId, id),
     listUnitPermits(db, fleetId, id),
     listPoliciesForUnit(db, fleetId, id),
   ]);
-  const [receipts, permitDocs, policyDocs, unitPhotos] = await Promise.all([
+  const [costs, receipts, permitDocs, policyDocs, unitPhotos] = await Promise.all([
+    unitCostSummary(db, fleetId, id, { unit: row, records }),
     latestAttachmentIds(db, fleetId, "service_receipt", records.map((r) => r.id)),
     latestAttachmentIds(db, fleetId, "permit_document", permitRows.map((p) => p.id)),
     latestAttachmentIds(db, fleetId, "insurance_document", policyRows.map((p) => p.id)),

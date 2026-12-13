@@ -41,9 +41,38 @@ export async function listServiceRecords(db: AppDb, fleetId: string, equipmentId
     .orderBy(desc(schema.serviceRecords.date), desc(schema.serviceRecords.createdAt));
 }
 
+async function listServiceRecordsOnDate(
+  db: AppDb | Tx,
+  fleetId: string,
+  equipmentId: string,
+  date: string,
+): Promise<ServiceRecordRow[]> {
+  return db.select().from(schema.serviceRecords)
+    .where(and(
+      eq(schema.serviceRecords.fleetId, fleetId),
+      eq(schema.serviceRecords.equipmentId, equipmentId),
+      eq(schema.serviceRecords.date, date),
+    ))
+    .orderBy(desc(schema.serviceRecords.createdAt));
+}
+
+function duplicateSummary(similar: ServiceRecordRow): DuplicateServiceSummary {
+  return {
+    id: similar.id,
+    scheduleId: similar.scheduleId,
+    date: similar.date,
+    serviceType: similar.serviceType,
+    mileage: similar.mileage,
+    hours: similar.hours,
+    cost: similar.cost,
+    shop: similar.shop,
+    notes: similar.notes,
+  };
+}
+
 /**
  * Save a service record. With a scheduleId it also resets that schedule's baseline (date and meter).
- * A reading at or above the unit's current value moves the unit forward; a lower one stays on the record only.
+ * A reading above the unit's current value moves the unit forward; a lower one stays on the record only.
  * Same unit, same day, same normalized service type asks for confirmation first.
  */
 export async function logService(db: AppDb, actor: Actor, input: ServiceInput): Promise<LogServiceResult> {
@@ -53,39 +82,10 @@ export async function logService(db: AppDb, actor: Actor, input: ServiceInput): 
   const unit = await getEquipment(db, actor.fleetId, d.equipmentId);
   if (!unit) return notFound("That unit");
 
-  let schedule: typeof schema.maintenanceSchedules.$inferSelect | undefined;
-  if (d.scheduleId) {
-    if (!z.uuid().safeParse(d.scheduleId).success) return notFound("That schedule item");
-    [schedule] = await db.select().from(schema.maintenanceSchedules).where(and(
-      eq(schema.maintenanceSchedules.fleetId, actor.fleetId),
-      eq(schema.maintenanceSchedules.equipmentId, unit.id),
-      eq(schema.maintenanceSchedules.id, d.scheduleId),
-    ));
-    if (!schedule) return notFound("That schedule item");
+  if (d.scheduleId && !z.uuid().safeParse(d.scheduleId).success) {
+    return notFound("That schedule item");
   }
-  const serviceType = d.serviceType || schedule?.name;
-  if (!serviceType) return invalid("Describe the service.");
-
-  if (!d.confirmDuplicate) {
-    const similar = findSimilarServiceRecord({ equipmentId: unit.id, date: d.date, serviceType }, await listServiceRecords(db, actor.fleetId, unit.id));
-    if (similar) {
-      return {
-        ok: false,
-        code: "possible-duplicate",
-        existing: {
-          id: similar.id,
-          scheduleId: similar.scheduleId,
-          date: similar.date,
-          serviceType: similar.serviceType,
-          mileage: similar.mileage,
-          hours: similar.hours,
-          cost: similar.cost,
-          shop: similar.shop,
-          notes: similar.notes,
-        },
-      };
-    }
-  }
+  if (!d.serviceType && !d.scheduleId) return invalid("Describe the service.");
 
   const isReefer = unit.type === "reefer";
   const meterReading = unit.type === "trailer" ? undefined : d.reading;
@@ -93,8 +93,30 @@ export async function logService(db: AppDb, actor: Actor, input: ServiceInput): 
     const check = checkReading(null, meterReading, isReefer ? "hours" : "odometer");
     if (check.kind === "invalid") return invalid(check.message);
   }
+
   return db.transaction(async (tx) => {
     await lockUnits(tx, actor.fleetId, [unit.id]);
+
+    let schedule: typeof schema.maintenanceSchedules.$inferSelect | undefined;
+    if (d.scheduleId) {
+      [schedule] = await tx.select().from(schema.maintenanceSchedules).where(and(
+        eq(schema.maintenanceSchedules.fleetId, actor.fleetId),
+        eq(schema.maintenanceSchedules.equipmentId, unit.id),
+        eq(schema.maintenanceSchedules.id, d.scheduleId),
+      ));
+      if (!schedule) return notFound("That schedule item");
+    }
+    const serviceType = d.serviceType || schedule?.name;
+    if (!serviceType) return invalid("Describe the service.");
+
+    if (!d.confirmDuplicate) {
+      const sameDay = await listServiceRecordsOnDate(tx, actor.fleetId, unit.id, d.date);
+      const similar = findSimilarServiceRecord({ equipmentId: unit.id, date: d.date, serviceType }, sameDay);
+      if (similar) {
+        return { ok: false as const, code: "possible-duplicate" as const, existing: duplicateSummary(similar) };
+      }
+    }
+
     const [record] = await tx.insert(schema.serviceRecords).values({
       fleetId: actor.fleetId, equipmentId: unit.id, scheduleId: schedule?.id ?? null, date: d.date, serviceType,
       mileage: isReefer ? null : meterReading ?? null, hours: isReefer ? meterReading ?? null : null,
@@ -169,47 +191,18 @@ async function recomputeBaseline(tx: Tx, fleetId: string, scheduleId: string) {
  * linked to gets its baseline recomputed from its remaining services.
  */
 export async function updateServiceRecord(db: AppDb, actor: Actor, id: string, input: ServiceEditInput): Promise<LogServiceResult> {
-  const existing = await getRecord(db, actor.fleetId, id);
-  if (!existing) return notFound("That service record");
+  const pre = await getRecord(db, actor.fleetId, id);
+  if (!pre) return notFound("That service record");
   const parsed = editInput.safeParse(input);
   if (!parsed.success) return invalid(parsed.error.issues[0].message);
   const d = parsed.data;
-  const unit = await getEquipment(db, actor.fleetId, existing.equipmentId);
+  const unit = await getEquipment(db, actor.fleetId, pre.equipmentId);
   if (!unit) return notFound("That unit");
 
-  let schedule: typeof schema.maintenanceSchedules.$inferSelect | undefined;
-  if (d.scheduleId) {
-    if (!z.uuid().safeParse(d.scheduleId).success) return notFound("That schedule item");
-    [schedule] = await db.select().from(schema.maintenanceSchedules).where(and(
-      eq(schema.maintenanceSchedules.fleetId, actor.fleetId),
-      eq(schema.maintenanceSchedules.equipmentId, unit.id),
-      eq(schema.maintenanceSchedules.id, d.scheduleId),
-    ));
-    if (!schedule) return notFound("That schedule item");
+  if (d.scheduleId && !z.uuid().safeParse(d.scheduleId).success) {
+    return notFound("That schedule item");
   }
-  const serviceType = d.serviceType || schedule?.name;
-  if (!serviceType) return invalid("Describe the service.");
-
-  if (!d.confirmDuplicate) {
-    const similar = findSimilarServiceRecord({ id, equipmentId: unit.id, date: d.date, serviceType }, await listServiceRecords(db, actor.fleetId, unit.id));
-    if (similar) {
-      return {
-        ok: false,
-        code: "possible-duplicate",
-        existing: {
-          id: similar.id,
-          scheduleId: similar.scheduleId,
-          date: similar.date,
-          serviceType: similar.serviceType,
-          mileage: similar.mileage,
-          hours: similar.hours,
-          cost: similar.cost,
-          shop: similar.shop,
-          notes: similar.notes,
-        },
-      };
-    }
-  }
+  if (!d.serviceType && !d.scheduleId) return invalid("Describe the service.");
 
   const isReefer = unit.type === "reefer";
   const meterReading = unit.type === "trailer" ? undefined : d.reading;
@@ -217,8 +210,32 @@ export async function updateServiceRecord(db: AppDb, actor: Actor, id: string, i
     const check = checkReading(null, meterReading, isReefer ? "hours" : "odometer");
     if (check.kind === "invalid") return invalid(check.message);
   }
+
   return db.transaction(async (tx) => {
     await lockUnits(tx, actor.fleetId, [unit.id]);
+    const existing = await getRecord(tx, actor.fleetId, id);
+    if (!existing) return notFound("That service record");
+
+    let schedule: typeof schema.maintenanceSchedules.$inferSelect | undefined;
+    if (d.scheduleId) {
+      [schedule] = await tx.select().from(schema.maintenanceSchedules).where(and(
+        eq(schema.maintenanceSchedules.fleetId, actor.fleetId),
+        eq(schema.maintenanceSchedules.equipmentId, unit.id),
+        eq(schema.maintenanceSchedules.id, d.scheduleId),
+      ));
+      if (!schedule) return notFound("That schedule item");
+    }
+    const serviceType = d.serviceType || schedule?.name;
+    if (!serviceType) return invalid("Describe the service.");
+
+    if (!d.confirmDuplicate) {
+      const sameDay = await listServiceRecordsOnDate(tx, actor.fleetId, unit.id, d.date);
+      const similar = findSimilarServiceRecord({ id, equipmentId: unit.id, date: d.date, serviceType }, sameDay);
+      if (similar) {
+        return { ok: false as const, code: "possible-duplicate" as const, existing: duplicateSummary(similar) };
+      }
+    }
+
     const [record] = await tx.update(schema.serviceRecords).set({
       scheduleId: schedule?.id ?? null, date: d.date, serviceType,
       mileage: isReefer ? null : meterReading ?? null, hours: isReefer ? meterReading ?? null : null,
@@ -236,16 +253,19 @@ export async function updateServiceRecord(db: AppDb, actor: Actor, id: string, i
 
 /** Delete a record. The schedule item it completed falls back to its previous service. Meter readings stay. */
 export async function deleteServiceRecord(db: AppDb, fleetId: string, id: string): Promise<{ ok: true } | Failure> {
-  const existing = await getRecord(db, fleetId, id);
-  if (!existing) return notFound("That service record");
-  await db.transaction(async (tx) => {
+  const pre = await getRecord(db, fleetId, id);
+  if (!pre) return notFound("That service record");
+  return db.transaction(async (tx) => {
+    await lockUnits(tx, fleetId, [pre.equipmentId]);
+    const existing = await getRecord(tx, fleetId, id);
+    if (!existing) return notFound("That service record");
     await tx.delete(schema.serviceRecords).where(and(eq(schema.serviceRecords.fleetId, fleetId), eq(schema.serviceRecords.id, id)));
     if (existing.scheduleId) await recomputeBaseline(tx, fleetId, existing.scheduleId);
+    return { ok: true as const };
   });
-  return { ok: true };
 }
 
-export interface FleetServiceFilter { equipmentId?: string; from?: string; to?: string; limit?: number }
+export interface FleetServiceFilter { equipmentId?: string; from?: string; to?: string; limit?: number; offset?: number }
 
 /** Every service record in the fleet, newest first, with its unit. Removed units' records are kept. */
 export async function listFleetServiceRecords(db: AppDb, fleetId: string, filter: FleetServiceFilter = {}) {
@@ -256,14 +276,19 @@ export async function listFleetServiceRecords(db: AppDb, fleetId: string, filter
   }
   if (filter.from && validDate(filter.from)) conditions.push(gte(schema.serviceRecords.date, filter.from));
   if (filter.to && validDate(filter.to)) conditions.push(lte(schema.serviceRecords.date, filter.to));
+  const rawLimit = filter.limit ?? 100;
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 1001) : 100;
+  const rawOffset = filter.offset ?? 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const rows = await db.select({
     record: schema.serviceRecords, unitNumber: schema.equipment.unitNumber, unitType: schema.equipment.type,
     unitRemoved: sql<boolean>`${schema.equipment.archivedAt} is not null`,
   }).from(schema.serviceRecords)
     .innerJoin(schema.equipment, eq(schema.equipment.id, schema.serviceRecords.equipmentId))
     .where(and(...conditions))
-    .orderBy(desc(schema.serviceRecords.date), desc(schema.serviceRecords.createdAt))
-    .limit(Math.min(Math.max(filter.limit ?? 100, 1), 1000));
+    .orderBy(desc(schema.serviceRecords.date), desc(schema.serviceRecords.createdAt), desc(schema.serviceRecords.id))
+    .limit(limit)
+    .offset(offset);
   return rows.map((r) => ({ ...r.record, unitNumber: r.unitNumber, unitType: r.unitType, unitRemoved: r.unitRemoved }));
 }
 

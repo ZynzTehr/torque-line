@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { checkReading } from "@/domain/readings";
@@ -33,7 +33,11 @@ export async function recordReading(db: AppDb, actor: Actor, input: ReadingInput
 
   return db.transaction(async (tx) => {
     const [unit] = await tx.select().from(schema.equipment)
-      .where(and(eq(schema.equipment.fleetId, actor.fleetId), eq(schema.equipment.id, equipmentId)))
+      .where(and(
+        eq(schema.equipment.fleetId, actor.fleetId),
+        eq(schema.equipment.id, equipmentId),
+        isNull(schema.equipment.archivedAt),
+      ))
       .for("update");
     if (!unit) return notFound("That unit");
     if (unit.type === "trailer") return invalid("Trailers are tracked by service date, not a meter.");
@@ -88,13 +92,18 @@ export async function advanceMeterFromEvidence(tx: Tx, actor: Actor, input: {
 }): Promise<boolean> {
   const [row] = await tx.select({ unit: schema.equipment, timeZone: schema.fleets.timezone })
     .from(schema.equipment).innerJoin(schema.fleets, eq(schema.fleets.id, schema.equipment.fleetId))
-    .where(and(eq(schema.equipment.fleetId, actor.fleetId), eq(schema.equipment.id, input.equipmentId))).for("update", { of: schema.equipment });
+    .where(and(
+      eq(schema.equipment.fleetId, actor.fleetId),
+      eq(schema.equipment.id, input.equipmentId),
+      isNull(schema.equipment.archivedAt),
+    ))
+    .for("update", { of: schema.equipment });
   if (!row || row.unit.type === "trailer") return false;
   const { unit, timeZone } = row;
   const isReefer = unit.type === "reefer";
   if (checkReading(null, input.value, isReefer ? "hours" : "odometer").kind !== "ok") return false;
   const current = isReefer ? unit.currentHours : unit.currentMileage;
-  if (current != null && input.value < current) return false;
+  if (current != null && input.value <= current) return false;
   if (unit.readingUpdatedAt) {
     const lastDay = dayIn(unit.readingUpdatedAt, timeZone);
     if (input.date < lastDay) return false;

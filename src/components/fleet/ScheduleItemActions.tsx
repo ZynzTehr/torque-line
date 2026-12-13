@@ -31,20 +31,24 @@ export function ScheduleItemRow({ unit, schedules, item, children }: {
         { label: "Remove", tone: "danger", onSelect: () => setSheet("delete") },
       ]}>{children}</SwipeRow>
       {error && <p role="alert" className="text-danger px-2 text-xs">{error}</p>}
-      <LogServiceSheet unit={unit} schedules={schedules} scheduleId={item.id} open={sheet === "service"} onClose={() => setSheet(null)} />
-      <Sheet open={sheet === "delete"} onClose={() => setSheet(null)} title="Remove schedule item?"
-        footer={<>
-          <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
-          <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            const r = await run(() => deleteScheduleAction(item.id));
-            setSheet(null);
-            if (!r) return;
-            if (!r.ok) { setError(r.message); return; }
-            toast(`${item.name} removed from schedule`);
-          }}>Remove</button>
-        </>}>
-        <p className="text-secondary text-sm">{item.name} will stop appearing on the workboard. Service records already logged stay in the history.</p>
-      </Sheet>
+      {sheet === "service" && (
+        <LogServiceSheet unit={unit} schedules={schedules} scheduleId={item.id} open onClose={() => setSheet(null)} />
+      )}
+      {sheet === "delete" && (
+        <Sheet open onClose={() => setSheet(null)} title="Remove schedule item?"
+          footer={<>
+            <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
+            <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
+              const r = await run(() => deleteScheduleAction(item.id));
+              setSheet(null);
+              if (!r) return;
+              if (!r.ok) { setError(r.message); return; }
+              toast(`${item.name} removed from schedule`);
+            }}>Remove</button>
+          </>}>
+          <p className="text-secondary text-sm">{item.name} will stop appearing on the workboard. Service records already logged stay in the history.</p>
+        </Sheet>
+      )}
     </>
   );
 }

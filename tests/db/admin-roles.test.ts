@@ -4,7 +4,7 @@ import * as schema from "@/db/schema";
 import {
   addPlatformAdmin, listPlatformAdmins, platformRoleOf, removePlatformAdmin, setFleetStatus, setPlatformAdminRole,
 } from "@/server/adminStore";
-import { closeAccount, reopenAccount, scheduleAccountDeletion } from "@/server/accountStore";
+import { closeAccount, isLastSuperAdmin, reopenAccount, scheduleAccountDeletion } from "@/server/accountStore";
 import { resolveFleetForUser } from "@/server/fleetStore";
 import { createTestDb, type TestDb } from "../helpers/testDb";
 
@@ -132,9 +132,12 @@ describe("there is always a super admin", () => {
   it("won't demote or remove the last super admin with an open account", async () => {
     // Sue's account is closed, so Pat is the only super admin who can still run the platform.
     await db.insert(schema.accountStates).values({ userId: sue.id, state: "closed" });
-    const last = { ok: false, code: "invalid", message: "There must always be at least one super admin." };
-    expect(await setPlatformAdminRole(db, sue.id, { userId: pat.id, role: "support" })).toEqual(last);
-    expect(await removePlatformAdmin(db, sue.id, { userId: pat.id })).toEqual(last);
+    expect(await isLastSuperAdmin(db, pat.id)).toBe(true);
+    // A closed admin is refused outright before touching any role, and Pat cannot close their own account.
+    expect(await setPlatformAdminRole(db, sue.id, { userId: pat.id, role: "support" })).toEqual(FORBIDDEN);
+    expect(await removePlatformAdmin(db, sue.id, { userId: pat.id })).toEqual(FORBIDDEN);
+    expect(await closeAccount(db, pat.id))
+      .toEqual({ ok: false, code: "invalid", message: "You're the only super admin. Make another admin a super admin before closing or deleting this account." });
     expect(await platformRoleOf(db, pat.id)).toBe("super");
   });
 

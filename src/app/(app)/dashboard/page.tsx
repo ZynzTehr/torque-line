@@ -4,7 +4,7 @@ import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency, getStalenessClass, getStalenessLabel } from "@/domain/format";
 import { equipmentReading } from "@/domain/maintenance";
-import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
+import { buildWorkboard, compareUnitNumber, type BoardSchedule } from "@/domain/workboard";
 import { DashboardQuickActions } from "@/components/fleet/DashboardQuickActions";
 import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/components/fleet/UnitActions";
 import { UnitThumb } from "@/components/fleet/UnitThumb";
@@ -23,6 +23,7 @@ import { fleetInsuranceSpend } from "@/server/insuranceStore";
 import { fleetPermitSpend } from "@/server/permitsStore";
 
 export const metadata: Metadata = { title: "Dashboard" };
+export const maxDuration = 300;
 
 export default function DashboardPage() {
   return (
@@ -58,6 +59,12 @@ async function Workboard() {
     .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
   const unitPhotos = await latestAttachmentIds(db, fleetId, "unit_photo", units.map((u) => u.id));
   const schedules = scheduleRows.map(toBoardSchedule);
+  const schedulesByUnit = new Map<string, BoardSchedule[]>();
+  for (const s of schedules) {
+    const list = schedulesByUnit.get(s.equipmentId);
+    if (list) list.push(s);
+    else schedulesByUnit.set(s.equipmentId, [s]);
+  }
   const board = buildWorkboard(units, schedules);
   const hasAttention = board.attention.length + board.noSchedule.length + board.stale.length > 0;
 
@@ -124,7 +131,7 @@ async function Workboard() {
                 </div>
                 <span className={status === "overdue" ? "text-red" : "text-secondary"}>{reason}</span>
               </div>
-              <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedules} scheduleId={schedule.id} show={["service"]} /></div>
+              <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedulesByUnit.get(eq.id) ?? []} scheduleId={schedule.id} show={["service"]} /></div>
             </div>
           ))}
           {board.noSchedule.map((eq) => (
@@ -143,7 +150,7 @@ async function Workboard() {
                 <strong>{eq.type === "reefer" ? "Hour meter" : "Mileage"} needs an update</strong>
                 <span className="text-secondary">{getStalenessLabel(eq.readingUpdatedAt)}. Confirm the latest reading.</span>
               </div>
-              <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedules} show={["reading"]} /></div>
+              <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedulesByUnit.get(eq.id) ?? []} show={["reading"]} /></div>
             </div>
           ))}
           {!hasAttention && <p className="workboard-clear">No services are due based on the saved schedules and readings.</p>}

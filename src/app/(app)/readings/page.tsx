@@ -8,6 +8,7 @@ import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment } from "@/server/fleetView";
 
 export const metadata: Metadata = { title: "Meter readings" };
+export const maxDuration = 300;
 
 export default function ReadingsPage({
   searchParams,

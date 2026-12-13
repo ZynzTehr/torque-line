@@ -37,7 +37,7 @@ async function signUp(page: Page, who: Person) {
   await page.goto("/auth/sign-up");
   await page.getByLabel("Your name").fill(who.name);
   await page.getByLabel("Email").fill(who.email);
-  await page.getByLabel("Password").fill(who.password);
+  await page.getByLabel("Password", { exact: true }).fill(who.password);
   await submitAuthForm(page, "Create account");
   await page.waitForURL("**/dashboard", { timeout: 30_000 });
 }
@@ -45,7 +45,7 @@ async function signUp(page: Page, who: Person) {
 async function signIn(page: Page, who: Person) {
   await page.goto("/auth/sign-in");
   await page.getByLabel("Email").fill(who.email);
-  await page.getByLabel("Password").fill(who.password);
+  await page.getByLabel("Password", { exact: true }).fill(who.password);
   return submitAuthForm(page, "Sign in");
 }
 

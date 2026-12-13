@@ -239,12 +239,16 @@ export function InsuranceBoard({
                   )}
                 </div>
                 <div className="permit-card-footer">
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSheetState({ mode: "renew", policy })}>
-                    Renew
-                  </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSheetState({ mode: "edit", policy })}>
-                    Edit
-                  </button>
+                  {(policy.equipmentId == null || unit) && (
+                    <>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSheetState({ mode: "renew", policy })}>
+                        Renew
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSheetState({ mode: "edit", policy })}>
+                        Edit
+                      </button>
+                    </>
+                  )}
                   <button type="button" className="btn btn-ghost btn-sm text-danger ml-auto" onClick={() => setDeleting(policy)}>
                     Delete
                   </button>

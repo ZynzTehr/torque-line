@@ -7,6 +7,9 @@ import { normalizeUnitNumber } from "./units";
 
 export type PmCategory = "PM-A" | "PM-B" | "PM-C" | "Annual";
 
+export const MAX_IMPORT_EQUIPMENT = 1000;
+export const MAX_IMPORT_TOTAL_ROWS = 10_000;
+
 export interface PlannedEquipment {
   refIndex: number;
   unitNumber: string;
@@ -242,6 +245,28 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
     }
   }
 
+  const rawEquipment = (data.equipment as unknown[] | undefined) ?? [];
+  const rawMaintenance = (data.maintenance as unknown[] | undefined) ?? [];
+  const rawRecords = (data.records as unknown[] | undefined) ?? [];
+  const rawFuel = (data.fuel as unknown[] | undefined) ?? [];
+  const rawPermits = (data.permits as unknown[] | undefined) ?? [];
+  const rawInsurance = (data.insurance as unknown[] | undefined) ?? [];
+
+  if (rawEquipment.length > MAX_IMPORT_EQUIPMENT) {
+    return {
+      ok: false,
+      message: `Backup exceeds the limit of ${MAX_IMPORT_EQUIPMENT.toLocaleString("en-US")} units per import.`,
+    };
+  }
+  const rawTotalRows = rawEquipment.length + rawMaintenance.length + rawRecords.length
+    + rawFuel.length + rawPermits.length + rawInsurance.length;
+  if (rawTotalRows > MAX_IMPORT_TOTAL_ROWS) {
+    return {
+      ok: false,
+      message: `Backup exceeds the limit of ${MAX_IMPORT_TOTAL_ROWS.toLocaleString("en-US")} total records per import.`,
+    };
+  }
+
   const droppedSettings = Array.isArray(data.settings) && data.settings.length > 0;
   const skipped: LegacyImportPlan["skipped"] = [];
   const photos: PlannedPhoto[] = [];
@@ -252,7 +277,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
   const legacyIdToRef = new Map<string, number>();
   const unitNormToRef = new Map<string, number>();
 
-  for (const item of (data.equipment as unknown[] | undefined) ?? []) {
+  for (const item of rawEquipment) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const unitNumber = str(r.unitNumber, 32);
@@ -319,7 +344,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
   const schedules: PlannedSchedule[] = [];
   const scheduleLookup = new Map<string, number>();
 
-  for (const item of (data.maintenance as unknown[] | undefined) ?? []) {
+  for (const item of rawMaintenance) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const name = str(r.name ?? r.task ?? r.serviceType, 120);
@@ -366,7 +391,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
 
   // 3. Service records
   const serviceRecords: PlannedServiceRecord[] = [];
-  for (const item of (data.records as unknown[] | undefined) ?? []) {
+  for (const item of rawRecords) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const serviceType = str(r.serviceType ?? r.type ?? r.title, 160);
@@ -402,7 +427,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
   // 4. Fuel stops
   const fuelStops: PlannedFuelStop[] = [];
   const fuelEquipList = equipment.map((e) => ({ id: e.refIndex + 1, unitNumber: e.unitNumber, type: e.type }));
-  for (const item of (data.fuel as unknown[] | undefined) ?? []) {
+  for (const item of rawFuel) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const date = dateOrNull(r.date);
@@ -411,6 +436,10 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
       continue;
     }
     const rawItems = Array.isArray(r.items) && r.items.length > 0 ? r.items : [r];
+    if (rawItems.length > 3) {
+      skipped.push({ section: "Fuel", label: `${date} ${str(r.location ?? r.station, 40) ?? ""}`.trim(), reason: "Fuel stops can have at most 3 product lines." });
+      continue;
+    }
     const mappedItems: {
       equipmentId: number;
       fuelType: string;
@@ -485,7 +514,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
 
   // 5. Permits
   const permits: PlannedPermit[] = [];
-  for (const item of (data.permits as unknown[] | undefined) ?? []) {
+  for (const item of rawPermits) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const eqRef = resolveUnitRef(r.equipmentId, r._unitNumber);
@@ -529,7 +558,7 @@ export function planLegacyImport(raw: unknown, now: Date = new Date()): LegacyIm
 
   // 6. Insurance policies
   const insurancePolicies: PlannedPolicy[] = [];
-  for (const item of (data.insurance as unknown[] | undefined) ?? []) {
+  for (const item of rawInsurance) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     const label = str(r.policyNumber, 60) ?? str(r.carrier ?? r.company ?? r.insurer, 60) ?? "(policy)";

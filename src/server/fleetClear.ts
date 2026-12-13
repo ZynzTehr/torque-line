@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import type { AppDb } from "./fleetStore";
+import { extractErrorMeta, logError } from "./logger";
 import type { ObjectStore } from "./objectStore";
 
 /**
@@ -25,6 +26,33 @@ export async function clearFleetData(db: AppDb, store: ObjectStore, fleetId: str
     return removed.map((r) => r.storageKey);
   });
 
-  for (const key of storageKeys) await store.delete(key).catch(() => undefined);
+  if (storageKeys.length > 0) {
+    let failedKeys: string[] = [];
+    if (store.deleteMany) {
+      try {
+        const res = await store.deleteMany(storageKeys);
+        failedKeys = res.failed;
+      } catch (error) {
+        failedKeys = storageKeys;
+        logError("storage.delete.failed", { op: "clearFleetData", fleetId, ...extractErrorMeta(error) });
+      }
+    } else {
+      for (const key of storageKeys) {
+        try {
+          await store.delete(key);
+        } catch (error) {
+          failedKeys.push(key);
+          logError("storage.delete.failed", { op: "clearFleetData", fleetId, ...extractErrorMeta(error) });
+        }
+      }
+    }
+    if (failedKeys.length > 0) {
+      logError("storage.delete.failed", { op: "clearFleetData", fleetId, failedCount: failedKeys.length });
+      await db.insert(schema.purgeFailedObjects)
+        .values(failedKeys.map((storageKey) => ({ storageKey, lastError: "clearFleetData" })))
+        .onConflictDoNothing()
+        .catch(() => undefined);
+    }
+  }
   return { ok: true };
 }

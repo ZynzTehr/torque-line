@@ -6,13 +6,14 @@ import { toAccountState, type AccountState } from "./accountStore";
 /** Any Drizzle Postgres database over this schema: Neon in the app, PGlite in tests. */
 export type AppDb = PgDatabase<PgQueryResultHKT, typeof schema>;
 
-export interface FleetUser { id: string; email: string; name: string | null }
+export interface FleetUser { id: string; email: string; name: string | null; emailVerified?: boolean }
 export type FleetStatus = (typeof schema.fleetStatus.enumValues)[number];
 /** `account` is null while the account is open; otherwise the user closed it or scheduled its deletion. */
 export interface FleetContext {
   user: FleetUser;
   fleetId: string;
   fleetName: string;
+  timezone: string;
   status: FleetStatus;
   account: AccountState | null;
   sampleLoadedAt: Date | null;
@@ -36,7 +37,7 @@ async function touchFleet(db: AppDb, fleetId: string, email: string) {
 export async function resolveFleetForUser(db: AppDb, user: FleetUser): Promise<FleetContext> {
   const existing = await db
     .select({
-      fleetId: schema.fleets.id, fleetName: schema.fleets.name, status: schema.fleets.status,
+      fleetId: schema.fleets.id, fleetName: schema.fleets.name, timezone: schema.fleets.timezone, status: schema.fleets.status,
       sampleLoadedAt: schema.fleets.sampleLoadedAt, tourSeenAt: schema.memberships.tourSeenAt,
       accountState: schema.accountStates.state, purgeAfter: schema.accountStates.purgeAfter,
     })
@@ -56,15 +57,15 @@ export async function resolveFleetForUser(db: AppDb, user: FleetUser): Promise<F
       .insert(schema.fleets)
       .values({ ownerUserId: user.id, name: user.name ? `${user.name}'s fleet` : "My fleet", ownerEmail: user.email, lastSeenAt: sql`now()` })
       .onConflictDoNothing({ target: schema.fleets.ownerUserId })
-      .returning({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt });
+      .returning({ id: schema.fleets.id, name: schema.fleets.name, timezone: schema.fleets.timezone, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt });
     if (created) {
       await tx.insert(schema.memberships).values({ fleetId: created.id, userId: user.id, role: "owner" });
-      return { user, fleetId: created.id, fleetName: created.name, status: created.status, account: null, sampleLoadedAt: created.sampleLoadedAt, tourSeenAt: null };
+      return { user, fleetId: created.id, fleetName: created.name, timezone: created.timezone, status: created.status, account: null, sampleLoadedAt: created.sampleLoadedAt, tourSeenAt: null };
     }
     const [owned] = await tx
-      .select({ id: schema.fleets.id, name: schema.fleets.name, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt })
+      .select({ id: schema.fleets.id, name: schema.fleets.name, timezone: schema.fleets.timezone, status: schema.fleets.status, sampleLoadedAt: schema.fleets.sampleLoadedAt })
       .from(schema.fleets)
       .where(eq(schema.fleets.ownerUserId, user.id));
-    return { user, fleetId: owned.id, fleetName: owned.name, status: owned.status, account: null, sampleLoadedAt: owned.sampleLoadedAt, tourSeenAt: null };
+    return { user, fleetId: owned.id, fleetName: owned.name, timezone: owned.timezone, status: owned.status, account: null, sampleLoadedAt: owned.sampleLoadedAt, tourSeenAt: null };
   });
 }
