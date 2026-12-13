@@ -27,6 +27,9 @@ export function GearsStage({ dimSelector = "#main-content" }: { dimSelector?: st
 
   useEffect(() => {
     applySavedGearTheme();
+    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
     const stage = stageRef.current;
     if (!stage) return;
     const center = stage.querySelector<SVGGElement>("#gear-center");
@@ -62,6 +65,8 @@ export function GearsStage({ dimSelector = "#main-content" }: { dimSelector?: st
     return () => {
       window.removeEventListener("scroll", onScroll);
       clearTimeout(stopTimer);
+      document.querySelector(dimSelector)?.classList.remove("is-scrolling");
+      stage.classList.remove("scroll-highlight");
     };
   }, [dimSelector]);
 

@@ -12,6 +12,7 @@ import { requireFleet } from "@/server/fleet";
 import { fuelSpendByProduct, fuelYears, listFuelStops, type FuelFilter } from "@/server/fuelStore";
 
 export const metadata: Metadata = { title: "Fuel" };
+export const maxDuration = 300;
 const PRODUCT = { diesel: "Diesel", def: "DEF", reefer: "Reefer" } as const;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const PAGE = 50;

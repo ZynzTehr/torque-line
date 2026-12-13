@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { recordReadingAction } from "@/app/(app)/actions";
 import { readMeterAction } from "@/app/(app)/ai-actions";
@@ -35,12 +35,19 @@ export function ReadingsPageClient({
   const defaultUnitId = (initialUnitId && units.some((u) => u.id === initialUnitId) ? initialUnitId : units[0]?.id) ?? "";
   const [selectedId, setSelectedId] = useState(defaultUnitId);
   const [value, setValue] = useState("");
+  const [fromPhoto, setFromPhoto] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [lower, setLower] = useState<{ current: number; next: number } | null>(null);
   const [note, setNote] = useState("");
   const [aiResult, setAiResult] = useState<AiReadingResult | null>(null);
+  const scanSeqRef = useRef(0);
   const { preview, hold: holdPhoto } = useHeldPhoto();
   const { pending, error, setError, clearError, run } = useAction();
   const { toast } = useToast();
+
+  useEffect(() => () => {
+    scanSeqRef.current += 1;
+  }, []);
 
   if (units.length === 0) {
     return (
@@ -63,8 +70,11 @@ export function ReadingsPageClient({
   const current = hours ? unit.currentHours : unit.currentMileage;
 
   function selectUnit(id: string) {
+    scanSeqRef.current += 1;
+    setScanning(false);
     setSelectedId(id);
     setValue("");
+    setFromPhoto(false);
     setLower(null);
     setNote("");
     setAiResult(null);
@@ -74,16 +84,19 @@ export function ReadingsPageClient({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (scanning) return;
     const numericValue = Number(value);
     const result = await run(() => recordReadingAction({
       equipmentId: unit.id,
       value: numericValue,
+      fromPhoto,
       ...(lower ? { confirmLower: true, note } : {}),
     }));
     if (!result) return;
     if (result.ok) {
       toast(`Unit ${unit.unitNumber} updated to ${formatMileage(numericValue)} ${suffix}`);
       setValue("");
+      setFromPhoto(false);
       setLower(null);
       setNote("");
       setAiResult(null);
@@ -151,20 +164,35 @@ export function ReadingsPageClient({
           )}
 
           <PhotoButton
+            key={unit.id}
             label={hours ? "Read hours from photo" : "Read odometer from photo"}
             onError={setError}
             onPhoto={async (photo) => {
+              const seq = ++scanSeqRef.current;
+              const targetUnitId = unit.id;
               clearError();
+              setAiResult(null);
+              setFromPhoto(false);
               holdPhoto(photo);
-              const form = new FormData();
-              form.set("equipmentId", unit.id);
-              form.set("photo", photo);
-              const r = await readMeterAction(form);
-              if (!r.ok) { setError(r.message); return; }
-              setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
-              if (r.value != null) {
-                setValue(String(r.value));
-                setLower(null);
+              setScanning(true);
+              try {
+                const form = new FormData();
+                form.set("equipmentId", targetUnitId);
+                form.set("photo", photo);
+                const r = await readMeterAction(form);
+                if (scanSeqRef.current !== seq) return;
+                if (!r.ok) { setError(r.message); return; }
+                setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
+                if (r.value != null) {
+                  setValue(String(r.value));
+                  setFromPhoto(true);
+                  setLower(null);
+                }
+              } catch (err) {
+                if (scanSeqRef.current !== seq) return;
+                throw err;
+              } finally {
+                if (scanSeqRef.current === seq) setScanning(false);
               }
             }}
           />
@@ -174,7 +202,14 @@ export function ReadingsPageClient({
             savedId={null}
             alt="Meter photo"
             caption="Meter photo"
-            onRemove={() => { holdPhoto(null); setAiResult(null); }}
+            onRemove={() => {
+              scanSeqRef.current += 1;
+              setScanning(false);
+              setFromPhoto(false);
+              holdPhoto(null);
+              setAiResult(null);
+              clearError();
+            }}
           />
 
           {aiResult && (
@@ -211,9 +246,10 @@ export function ReadingsPageClient({
               inputMode="numeric"
               pattern="[0-9]*"
               required
+              disabled={scanning || pending}
               placeholder={current != null ? `On file: ${formatMileage(current)}` : hours ? "e.g. 8420" : "e.g. 482150"}
               value={value}
-              onChange={(e) => { setValue(e.target.value.replace(/\D/g, "")); setLower(null); }}
+              onChange={(e) => { setValue(e.target.value.replace(/\D/g, "")); setFromPhoto(false); setLower(null); }}
             />
           </div>
 
@@ -228,6 +264,7 @@ export function ReadingsPageClient({
               <input
                 id="readings-lower-note"
                 className="form-input"
+                disabled={scanning || pending}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Odometer replaced at 482,150"
@@ -241,7 +278,7 @@ export function ReadingsPageClient({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={pending || !value || (lower !== null && !note.trim())}
+              disabled={scanning || pending || !value || (lower !== null && !note.trim())}
             >
               {lower ? "Save anyway" : "Save reading"}
             </button>

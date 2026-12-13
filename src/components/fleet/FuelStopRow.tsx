@@ -49,11 +49,12 @@ export function FuelStopRow({ stop, total, editable, tractors, reefers, children
         </div>
       </SwipeRow>
       {error && <p role="alert" className="text-danger px-2 text-xs">{error}</p>}
-      {/* Keyed by content so reopening after a save starts from the saved values. */}
-      {editable && <AddFuelStopSheet key={JSON.stringify(stop)} existing={stop} tractors={tractors} reefers={reefers} open={sheet === "edit"} onClose={() => setSheet(null)} />}
-      {stop.receiptId && (
+      {editable && sheet === "edit" && (
+        <AddFuelStopSheet existing={stop} tractors={tractors} reefers={reefers} open onClose={() => setSheet(null)} />
+      )}
+      {stop.receiptId && sheet === "viewer" && (
         <Sheet
-          open={sheet === "viewer"}
+          open
           onClose={() => setSheet(null)}
           title={`Receipt · ${label}`}
           footer={
@@ -73,22 +74,24 @@ export function FuelStopRow({ stop, total, editable, tractors, reefers, children
           />
         </Sheet>
       )}
-      <Sheet open={sheet === "delete"} onClose={() => setSheet(null)} title="Delete this fuel stop?"
-        footer={<>
-          <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
-          <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            const r = await run(() => deleteFuelStopAction(stop.id));
-            setSheet(null);
-            if (!r) return;
-            if (!r.ok) { setError(r.message); return; }
-            toast("Fuel stop deleted");
-          }}>Delete</button>
-        </>}>
-        <p className="text-secondary text-sm">
-          The {formatDate(stop.date)} stop{stop.station ? ` at ${stop.station}` : ""} ({formatCurrency(total)}) and its receipt photo will be removed from fuel spend.
-          Meter readings already recorded stay in history. This can&apos;t be undone.
-        </p>
-      </Sheet>
+      {sheet === "delete" && (
+        <Sheet open onClose={() => setSheet(null)} title="Delete this fuel stop?"
+          footer={<>
+            <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
+            <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
+              const r = await run(() => deleteFuelStopAction(stop.id));
+              setSheet(null);
+              if (!r) return;
+              if (!r.ok) { setError(r.message); return; }
+              toast("Fuel stop deleted");
+            }}>Delete</button>
+          </>}>
+          <p className="text-secondary text-sm">
+            The {formatDate(stop.date)} stop{stop.station ? ` at ${stop.station}` : ""} ({formatCurrency(total)}) and its receipt photo will be removed from fuel spend.
+            Meter readings already recorded stay in history. This can&apos;t be undone.
+          </p>
+        </Sheet>
+      )}
     </>
   );
 }

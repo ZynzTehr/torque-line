@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency } from "@/domain/format";
+import type { BoardSchedule } from "@/domain/workboard";
 import { ServiceRecordItem } from "@/components/fleet/ServiceRecordItem";
 import { ServiceRecordLine } from "@/components/fleet/ServiceRecordLine";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
@@ -13,6 +14,7 @@ import { listFleetSchedules } from "@/server/scheduleStore";
 import { listFleetServiceRecords } from "@/server/serviceStore";
 
 export const metadata: Metadata = { title: "Service records" };
+export const maxDuration = 300;
 const PAGE = 100;
 
 export default function RecordsPage({ searchParams }: PageProps<"/records">) {
@@ -42,6 +44,12 @@ async function Records({ searchParams }: { searchParams: Promise<Record<string, 
   const receipts = await latestAttachmentIds(db, fleetId, "service_receipt", shown.map((r) => r.id));
   const board = new Map(units.map((u) => [u.id, toBoardEquipment(u)]));
   const schedules = scheduleRows.map(toBoardSchedule);
+  const schedulesByUnit = new Map<string, BoardSchedule[]>();
+  for (const s of schedules) {
+    const list = schedulesByUnit.get(s.equipmentId);
+    if (list) list.push(s);
+    else schedulesByUnit.set(s.equipmentId, [s]);
+  }
   const total = shown.reduce((sum, r) => sum + (r.cost ?? 0), 0);
   const filtered = Boolean(filter.equipmentId || filter.from || filter.to);
   const moreHref = `/records?${new URLSearchParams({ ...Object.fromEntries(Object.entries(filter).filter(([, v]) => v)), limit: String(limit + PAGE) } as Record<string, string>)}`;
@@ -86,7 +94,7 @@ async function Records({ searchParams }: { searchParams: Promise<Record<string, 
             const unit = board.get(r.equipmentId) ?? null;
             return (
               <li key={r.id} className="border-b border-line px-2 py-2 last:border-b-0">
-                <ServiceRecordItem unit={unit} schedules={schedules} record={{ ...r, receiptId: receipts.get(r.id) ?? null }}>
+                <ServiceRecordItem unit={unit} schedules={schedulesByUnit.get(r.equipmentId) ?? []} record={{ ...r, receiptId: receipts.get(r.id) ?? null }}>
                   <ServiceRecordLine record={r} unitLabel={unit
                     ? <Link href={`/equipment/${r.equipmentId}`} className="text-accent font-mono">Unit {r.unitNumber}</Link>
                     : <span className="font-mono">Unit {r.unitNumber} (removed)</span>} />

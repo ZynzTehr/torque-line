@@ -25,6 +25,7 @@ import { listSchedules } from "@/server/scheduleStore";
 import { listServiceRecords } from "@/server/serviceStore";
 
 export const metadata: Metadata = { title: "Unit" };
+export const maxDuration = 300;
 
 export default function UnitPage({ params }: PageProps<"/equipment/[id]">) {
   return (

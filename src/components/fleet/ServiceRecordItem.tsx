@@ -50,10 +50,12 @@ export function ServiceRecordItem({ record, unit, schedules, children }: {
         </div>
       </SwipeRow>
       {error && <p role="alert" className="text-danger px-2 text-xs">{error}</p>}
-      {unit && <LogServiceSheet unit={unit} schedules={schedules} record={record} open={sheet === "edit"} onClose={() => setSheet(null)} />}
-      {record.receiptId && (
+      {unit && sheet === "edit" && (
+        <LogServiceSheet unit={unit} schedules={schedules} record={record} open onClose={() => setSheet(null)} />
+      )}
+      {record.receiptId && sheet === "viewer" && (
         <Sheet
-          open={sheet === "viewer"}
+          open
           onClose={() => setSheet(null)}
           title={`Receipt · ${record.serviceType}`}
           footer={
@@ -73,22 +75,24 @@ export function ServiceRecordItem({ record, unit, schedules, children }: {
           />
         </Sheet>
       )}
-      <Sheet open={sheet === "delete"} onClose={() => setSheet(null)} title="Delete this service record?"
-        footer={<>
-          <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
-          <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
-            const r = await run(() => deleteServiceRecordAction(record.id));
-            setSheet(null);
-            if (!r) return;
-            if (!r.ok) { setError(r.message); return; }
-            toast(`${record.serviceType} deleted`);
-          }}>Delete</button>
-        </>}>
-        <p className="text-secondary text-sm">
-          {record.serviceType} on {formatDate(record.date)}{record.cost != null ? `, ${formatCurrency(record.cost)}` : ""} will be removed, with its receipt photo. This can&apos;t be undone.
-          {record.scheduleId && " The schedule item it completed goes back to its previous logged service."}
-        </p>
-      </Sheet>
+      {sheet === "delete" && (
+        <Sheet open onClose={() => setSheet(null)} title="Delete this service record?"
+          footer={<>
+            <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
+            <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
+              const r = await run(() => deleteServiceRecordAction(record.id));
+              setSheet(null);
+              if (!r) return;
+              if (!r.ok) { setError(r.message); return; }
+              toast(`${record.serviceType} deleted`);
+            }}>Delete</button>
+          </>}>
+          <p className="text-secondary text-sm">
+            {record.serviceType} on {formatDate(record.date)}{record.cost != null ? `, ${formatCurrency(record.cost)}` : ""} will be removed, with its receipt photo. This can&apos;t be undone.
+            {record.scheduleId && " The schedule item it completed goes back to its previous logged service."}
+          </p>
+        </Sheet>
+      )}
     </>
   );
 }

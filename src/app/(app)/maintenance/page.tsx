@@ -9,6 +9,7 @@ import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
 import { listFleetSchedules } from "@/server/scheduleStore";
 
 export const metadata: Metadata = { title: "Maintenance" };
+export const maxDuration = 300;
 
 export default function MaintenancePage() {
   return (

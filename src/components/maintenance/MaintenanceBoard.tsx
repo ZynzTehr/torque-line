@@ -125,26 +125,26 @@ export function MaintenanceBoard({
         </section>
       )}
 
-      <div className="permit-tabs" role="tablist" aria-label="Filter maintenance by status">
+      <div className="permit-status-tabs" role="tablist" aria-label="Filter maintenance by status">
         {(
           [
-            ["all", "All", allItems.length],
-            ["overdue", "Overdue", counts.overdue],
-            ["due-soon", "Due soon", counts.dueSoon],
-            ["unknown", "Needs history", counts.unknown],
-            ["ok", "On track", counts.ok],
-            ["disabled", "Paused", counts.disabled],
+            ["all", `All (${allItems.length})`],
+            ["overdue", `Overdue (${counts.overdue})`],
+            ["due-soon", `Due soon (${counts.dueSoon})`],
+            ["unknown", `Needs history (${counts.unknown})`],
+            ["ok", `On track (${counts.ok})`],
+            ["disabled", `Paused (${counts.disabled})`],
           ] as const
-        ).map(([key, label, count]) => (
+        ).map(([key, label]) => (
           <button
             key={key}
             type="button"
             role="tab"
             aria-selected={tab === key}
-            className={`permit-tab${tab === key ? " active" : ""}`}
+            className={`btn btn-secondary btn-sm${tab === key ? " active" : ""}`}
             onClick={() => setTab(key)}
           >
-            {label} <span className="permit-tab-count">{count}</span>
+            {label}
           </button>
         ))}
       </div>
