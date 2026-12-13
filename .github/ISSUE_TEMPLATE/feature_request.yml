@@ -1,0 +1,44 @@
+name: Feature request
+description: Propose a new capability, workflow improvement, or production hardening task
+labels:
+  - enhancement
+  - needs-triage
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Equipment, PM schedules & maintenance
+        - Fuel, service records & meter readings
+        - Permits & insurance
+        - AI photo readers & diagnostics
+        - Auth, settings & platform admin
+        - Export & FleetPulse backup import
+        - CI, Neon & Vercel deployment
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or gap
+      description: What user workflow or operational risk does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior and acceptance criteria
+      description: State what done looks like in concrete, testable terms.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints or migration notes
+      description: Call out Drizzle migrations, Neon/Vercel config, security boundaries, or backwards compatibility.
+    validations:
+      required: false
