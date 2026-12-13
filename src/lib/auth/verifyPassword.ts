@@ -19,6 +19,7 @@ export async function verifyPassword(
       headers: { "content-type": "application/json", origin: input.origin },
       body: JSON.stringify({ email: input.email, password: input.password, rememberMe: false }),
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
   } catch {
     return { ok: false, reason: "unavailable" };
