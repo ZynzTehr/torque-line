@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import type { AppDb } from "./fleetStore";
+import { extractErrorMeta, logError } from "./logger";
 import type { ObjectStore } from "./objectStore";
 import { invalid, notFound, type Actor, type Failure } from "./result";
 
@@ -9,8 +10,29 @@ export type AttachmentKind = (typeof schema.attachmentKind.enumValues)[number];
 export type AttachmentRow = typeof schema.attachments.$inferSelect;
 
 export const MAX_ATTACHMENT_BYTES = 3_000_000;
-const EXTENSION: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
+const EXTENSION = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+} as const;
+type AllowedImageType = keyof typeof EXTENSION;
+const INVALID_IMAGE_MESSAGE = "Only JPEG, PNG, WebP, and GIF images can be attached.";
 const isUuid = (id: string) => z.uuid().safeParse(id).success;
+
+function sniffImageType(b: Uint8Array): AllowedImageType | null {
+  if (b.byteLength >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.byteLength >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b.byteLength >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return "image/gif";
+  if (
+    b.byteLength >= 12 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
 
 const PARENT = {
   diagnostic_photo: schema.diagnosticSessions,
@@ -35,21 +57,23 @@ async function parentBelongsToFleet(db: AppDb, kind: AttachmentKind, parentId: s
 export async function saveAttachment(db: AppDb, store: ObjectStore, actor: Actor, input: {
   kind: AttachmentKind; parentId: string; bytes: Uint8Array; contentType: string;
 }): Promise<{ ok: true; attachment: AttachmentRow } | Failure> {
-  const ext = EXTENSION[input.contentType];
-  if (!ext) return invalid("Only JPEG, PNG, WebP, and GIF images can be attached.");
+  if (!(input.contentType in EXTENSION)) return invalid(INVALID_IMAGE_MESSAGE);
   if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_ATTACHMENT_BYTES) return invalid("That file is empty or too large.");
+  const contentType = sniffImageType(input.bytes);
+  if (!contentType) return invalid(INVALID_IMAGE_MESSAGE);
+  const ext = EXTENSION[contentType];
   if (!(await parentBelongsToFleet(db, input.kind, input.parentId, actor.fleetId))) return notFound("That record");
 
   const storageKey = `fleets/${actor.fleetId}/${input.kind}/${input.parentId}/${crypto.randomUUID()}.${ext}`;
-  await store.put(storageKey, input.bytes, input.contentType);
+  await store.put(storageKey, input.bytes, contentType);
   try {
     const [attachment] = await db.insert(schema.attachments).values({
       fleetId: actor.fleetId, kind: input.kind, parentId: input.parentId, storageKey,
-      contentType: input.contentType, byteSize: input.bytes.byteLength, createdBy: actor.userId,
+      contentType, byteSize: input.bytes.byteLength, createdBy: actor.userId,
     }).returning();
     return { ok: true, attachment };
   } catch (error) {
-    await store.delete(storageKey).catch(() => undefined);
+    await store.delete(storageKey).catch((err) => logError("storage.rollback.delete.failed", { ...extractErrorMeta(err) }));
     throw error;
   }
 }
@@ -95,6 +119,8 @@ export async function deleteAttachments(db: AppDb, store: ObjectStore, fleetId: 
     : (isUuid(target.parentId) ? and(eq(schema.attachments.fleetId, fleetId), eq(schema.attachments.kind, target.kind), eq(schema.attachments.parentId, target.parentId)) : null);
   if (!where) return 0;
   const removed = await db.delete(schema.attachments).where(where).returning({ storageKey: schema.attachments.storageKey });
-  for (const r of removed) await store.delete(r.storageKey).catch(() => undefined);
+  for (const r of removed) {
+    await store.delete(r.storageKey).catch((err) => logError("storage.delete.failed", { ...extractErrorMeta(err) }));
+  }
   return removed.length;
 }

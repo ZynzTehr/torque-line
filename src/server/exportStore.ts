@@ -40,11 +40,23 @@ async function loadFleet(db: AppDb, fleetId: string) {
 type Loaded = Awaited<ReturnType<typeof loadFleet>>;
 type Photo = { path: string; attachment: Loaded["attachments"][number] };
 
+function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const list = map.get(key);
+    if (list) list.push(item);
+    else map.set(key, [item]);
+  }
+  return map;
+}
+
 /** A readable, unique receipts/ path for every attachment row, named after the record it belongs to. */
 function namePhotos(d: Loaded): Photo[] {
   const unitNo = new Map(d.units.map((u) => [u.id, u.unitNumber]));
   const records = new Map(d.records.map((r) => [r.id, r]));
   const stops = new Map(d.stops.map((s) => [s.id, s]));
+  const linesByStop = groupBy(d.lines, (l) => l.stopId);
   const sessions = new Map(d.sessions.map((s) => [s.id, s]));
   const permits = new Map(d.permits.map((p) => [p.id, p]));
   const policies = new Map(d.policies.map((p) => [p.id, p]));
@@ -57,7 +69,7 @@ function namePhotos(d: Loaded): Photo[] {
       }
       case "fuel_receipt": {
         const s = stops.get(a.parentId);
-        const units = [...new Set(d.lines.filter((l) => l.stopId === a.parentId).map((l) => unitNo.get(l.equipmentId) ?? ""))];
+        const units = [...new Set((linesByStop.get(a.parentId) ?? []).map((l) => unitNo.get(l.equipmentId) ?? ""))];
         return photoName({ ...base, date: s?.date ?? "", units, label: `fuel ${s?.station ?? ""}` });
       }
       case "diagnostic_photo": {
@@ -97,11 +109,19 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
   const unitNo = new Map(d.units.map((u) => [u.id, u.unitNumber]));
   const scheduleName = new Map(d.schedules.map((s) => [s.id, s.name]));
   const photosOf = new Map<string, string[]>();
-  for (const p of included) photosOf.set(p.attachment.parentId, [...(photosOf.get(p.attachment.parentId) ?? []), p.path]);
+  for (const p of included) {
+    const list = photosOf.get(p.attachment.parentId);
+    if (list) list.push(p.path);
+    else photosOf.set(p.attachment.parentId, [p.path]);
+  }
   const inZip = new Set(included);
   const photos = (id: string) => photosOf.get(id) ?? [];
-  const linesOf = (stopId: string) => d.lines.filter((l) => l.stopId === stopId);
-  const causesOf = (sessionId: string) => d.causes.filter((c) => c.sessionId === sessionId);
+  const linesByStop = groupBy(d.lines, (l) => l.stopId);
+  const causesBySession = groupBy(d.causes, (c) => c.sessionId);
+  const turnsBySession = groupBy(d.turns, (t) => t.sessionId);
+  const linesOf = (stopId: string) => linesByStop.get(stopId) ?? [];
+  const causesOf = (sessionId: string) => causesBySession.get(sessionId) ?? [];
+  const turnsOf = (sessionId: string) => turnsBySession.get(sessionId) ?? [];
 
   const units = csv(
     ["unit_id", "unit_number", "type", "year", "make", "model", "engine", "vin", "odometer", "hours", "reading_updated_at", "notes", "status", "removed_at", "created_at"],
@@ -205,7 +225,7 @@ function dataFiles(d: Loaded, all: Photo[], included: Photo[], out: LeftOut, exp
         id: c.id, rank: c.rank, name: c.name, likelihood: c.likelihood, why: c.why, howToCheck: c.howToCheck, costTier: c.costTier,
         safetyCritical: c.safetyCritical, needsShop: c.needsShop, tried: c.tried, ruledOut: c.ruledOut, createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt),
       })),
-      conversation: d.turns.filter((t) => t.sessionId === s.id).map((t) => ({ seq: t.seq, role: t.role, content: t.content, createdAt: iso(t.createdAt) })),
+      conversation: turnsOf(s.id).map((t) => ({ seq: t.seq, role: t.role, content: t.content, createdAt: iso(t.createdAt) })),
     })),
     photos: all.map((p) => ({
       file: p.path, inZip: inZip.has(p), kind: p.attachment.kind, recordId: p.attachment.parentId, contentType: p.attachment.contentType,
@@ -251,26 +271,40 @@ const errorCode = (error: unknown) => {
 
 /**
  * One photo's bytes, null when the object is gone, or an error code after a second failed try. Never rejects.
- * A try that runs past the timeout is aborted: a stalled GET would otherwise hold the whole stream.
+ * A try that runs past the timeout or is cancelled is aborted immediately so stalled GETs never leak work.
  */
-async function fetchPhoto(store: ObjectStore, photo: Photo, timeoutMs: number): Promise<Fetched> {
+async function fetchPhoto(store: ObjectStore, photo: Photo, timeoutMs: number, cancelSignal: AbortSignal): Promise<Fetched> {
   for (let attempt = 1; ; attempt++) {
-    const abort = new AbortController();
+    if (cancelSignal.aborted) return { bytes: null, error: "AbortError" };
+    const attemptAbort = new AbortController();
+    const signal = AbortSignal.any([cancelSignal, attemptAbort.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<never>((_, reject) => {
+    let onCancel: (() => void) | undefined;
+    const interrupted = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const error = Object.assign(new Error("Storage did not answer in time"), { name: "TimeoutError" });
-        abort.abort(error);
+        attemptAbort.abort(error);
         reject(error);
       }, timeoutMs);
+      onCancel = () => {
+        reject(Object.assign(new Error("Export cancelled"), { name: "AbortError" }));
+      };
+      if (cancelSignal.aborted) onCancel();
+      else cancelSignal.addEventListener("abort", onCancel, { once: true });
     });
+    // Avoid unhandled rejections on whichever promise loses the race.
+    interrupted.catch(() => undefined);
     try {
-      const object = await Promise.race([store.get(photo.attachment.storageKey, { signal: abort.signal }), timedOut]);
+      const getPromise = store.get(photo.attachment.storageKey, { signal });
+      getPromise.catch(() => undefined);
+      const object = await Promise.race([getPromise, interrupted]);
       return { bytes: object?.bytes ?? null };
     } catch (error) {
+      if (cancelSignal.aborted) return { bytes: null, error: "AbortError" };
       if (attempt >= 2) return { bytes: null, error: errorCode(error) };
     } finally {
       clearTimeout(timer);
+      if (onCancel) cancelSignal.removeEventListener("abort", onCancel);
     }
   }
 }
@@ -290,25 +324,37 @@ export async function exportFleet(db: AppDb, store: ObjectStore, fleetId: string
   const included: Photo[] = [];
   const out: LeftOut = { missing: [], unreadable: [], skipped: [] };
   const errors: string[] = [];
-  const ahead: { photo: Photo; fetched: Promise<Fetched> }[] = [];
+  const streamAbort = new AbortController();
+  const ahead: { photo: Photo; abort: AbortController; fetched: Promise<Fetched> }[] = [];
   let next = 0;
   let photoBytes = 0;
   let bytes = 0;
+  let finished = false;
   let zip: Zip;
   const fill = () => {
-    while (ahead.length < PREFETCH && next < photos.length) {
+    while (!streamAbort.signal.aborted && ahead.length < PREFETCH && next < photos.length) {
       const photo = photos[next++];
-      ahead.push({ photo, fetched: fetchPhoto(store, photo, photoTimeoutMs) });
+      const abort = new AbortController();
+      const cancelSignal = AbortSignal.any([streamAbort.signal, abort.signal]);
+      ahead.push({ photo, abort, fetched: fetchPhoto(store, photo, photoTimeoutMs, cancelSignal) });
     }
   };
   const skipRest = () => {
-    out.skipped.push(...ahead.splice(0).map((a) => a.photo.path), ...photos.slice(next).map((p) => p.path));
+    for (const item of ahead.splice(0)) {
+      item.abort.abort();
+      out.skipped.push(item.photo.path);
+    }
+    out.skipped.push(...photos.slice(next).map((p) => p.path));
     next = photos.length;
   };
-  const done = (cancelled: boolean) => onDone?.({
-    photos: included.length, missing: out.missing.length, unreadable: out.unreadable.length, skipped: out.skipped.length,
-    errors, bytes, ms: Date.now() - started, cancelled,
-  });
+  const done = (cancelled: boolean) => {
+    if (finished) return;
+    finished = true;
+    onDone?.({
+      photos: included.length, missing: out.missing.length, unreadable: out.unreadable.length, skipped: out.skipped.length,
+      errors, bytes, ms: Date.now() - started, cancelled,
+    });
+  };
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -322,12 +368,14 @@ export async function exportFleet(db: AppDb, store: ObjectStore, fleetId: string
     async pull() {
       // Each pull must enqueue something, or the stream stalls: skip past photos that aren't added in one call.
       for (;;) {
+        if (streamAbort.signal.aborted) return;
         if (Date.now() - started >= photoBudgetMs) skipRest();
         fill();
         const head = ahead.shift();
         if (!head) break;
         const { photo } = head;
         const { bytes: body, error } = await head.fetched;
+        if (streamAbort.signal.aborted) return;
         fill();
         if (error) { out.unreadable.push(photo.path); errors.push(error); continue; }
         if (!body) { out.missing.push(photo.path); continue; }
@@ -340,6 +388,7 @@ export async function exportFleet(db: AppDb, store: ObjectStore, fleetId: string
         included.push(photo);
         return;
       }
+      if (streamAbort.signal.aborted) return;
       const encoder = new TextEncoder();
       for (const [name, body] of dataFiles(loaded, photos, included, out, now)) {
         const entry = new ZipDeflate(name, { level: 6 });
@@ -349,6 +398,10 @@ export async function exportFleet(db: AppDb, store: ObjectStore, fleetId: string
       }
       zip.end();
     },
-    cancel() { done(true); },
+    cancel() {
+      streamAbort.abort();
+      for (const item of ahead.splice(0)) item.abort.abort();
+      done(true);
+    },
   });
 }

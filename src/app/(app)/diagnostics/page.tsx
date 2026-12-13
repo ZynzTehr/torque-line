@@ -9,6 +9,7 @@ import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 
 export const metadata: Metadata = { title: "Diagnostics" };
+export const maxDuration = 300;
 
 export default function DiagnosticsPage() {
   return (

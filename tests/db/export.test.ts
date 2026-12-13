@@ -11,6 +11,7 @@ let db: TestDb;
 let close: () => Promise<void>;
 const store = memoryObjectStore();
 const jpeg = (marker: string) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new TextEncoder().encode(marker)]);
+const png = (marker: string) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new TextEncoder().encode(marker)]);
 let a: { fleetId: string; equipmentId: string };
 let b: { fleetId: string; equipmentId: string };
 const ids: Record<string, string> = {};
@@ -71,7 +72,7 @@ beforeAll(async () => {
     { fleetId: a.fleetId, stopId: stop.id, equipmentId: a.equipmentId, product: "diesel", gallons: 120.5, pricePerGallon: 3.899, subtotal: 469.83, odometer: 480500 },
     { fleetId: a.fleetId, stopId: stop.id, equipmentId: reefer.id, product: "reefer", gallons: 11, pricePerGallon: 3.879, subtotal: 42.67, hours: 8430 },
   ]);
-  await saveAttachment(db, store, actorA, { kind: "fuel_receipt", parentId: stop.id, bytes: jpeg("FUEL"), contentType: "image/png" });
+  await saveAttachment(db, store, actorA, { kind: "fuel_receipt", parentId: stop.id, bytes: png("FUEL"), contentType: "image/png" });
 
   const [diag] = await db.insert(schema.diagnosticSessions).values({ fleetId: a.fleetId, equipmentId: removed.id, symptom: "Lights flicker", status: "resolved", resolutionNote: "Bad ground", createdBy: "user-a", createdAt: new Date("2026-10-15T03:00:00Z") }).returning();
   ids.diag = diag.id;
@@ -97,7 +98,7 @@ beforeAll(async () => {
     broker: "Apex", coverageLimit: 1000000, deductible: 1000, annualPremium: 9600, effectiveDate: "2026-01-01", expirationDate: "2027-01-01", createdBy: "user-a",
   }).returning();
   ids.policy = policy.id;
-  await saveAttachment(db, store, actorA, { kind: "insurance_document", parentId: policy.id, bytes: jpeg("INS"), contentType: "image/png" });
+  await saveAttachment(db, store, actorA, { kind: "insurance_document", parentId: policy.id, bytes: png("INS"), contentType: "image/png" });
   await saveAttachment(db, store, actorA, { kind: "unit_photo", parentId: a.equipmentId, bytes: jpeg("UNIT"), contentType: "image/jpeg" });
 
   // Fleet B: everything here must stay out of A's export.

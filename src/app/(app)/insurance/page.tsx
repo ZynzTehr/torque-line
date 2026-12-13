@@ -8,6 +8,7 @@ import { requireFleet } from "@/server/fleet";
 import { listPolicies } from "@/server/insuranceStore";
 
 export const metadata: Metadata = { title: "Insurance" };
+export const maxDuration = 300;
 
 export default function InsurancePage() {
   return (

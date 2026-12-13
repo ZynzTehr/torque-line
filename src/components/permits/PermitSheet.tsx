@@ -49,7 +49,6 @@ export function PermitSheet({
   renewing,
   defaultUnitId,
   defaultPermitType,
-  scanSlot,
 }: {
   open: boolean;
   onClose: () => void;
@@ -58,19 +57,6 @@ export function PermitSheet({
   renewing?: EditablePermit;
   defaultUnitId?: string;
   defaultPermitType?: PermitTypeKey;
-  scanSlot?: (apply: (fields: {
-    permitType?: PermitTypeKey;
-    permitNumber?: string | null;
-    jurisdiction?: string | null;
-    issueDate?: string | null;
-    expirationDate?: string | null;
-    permanent?: boolean;
-    fee?: number | null;
-    notes?: string | null;
-    equipmentId?: string | null;
-    photo?: File;
-    statusNote?: string;
-  }) => void) => React.ReactNode;
 }) {
   const source = existing ?? renewing;
   const initialUnitId = source?.equipmentId ?? defaultUnitId ?? units[0]?.id ?? "";
@@ -98,6 +84,7 @@ export function PermitSheet({
   );
   const [fee, setFee] = useState(source?.fee != null ? String(source.fee) : "");
   const [notes, setNotes] = useState(renewing ? "" : (existing?.notes ?? ""));
+  const [scanning, setScanning] = useState(false);
   const [aiNote, setAiNote] = useState<{ text: string; confidence: "high" | "medium" | "low" } | null>(null);
   const { file: docFile, preview, hold: holdDoc } = useHeldPhoto();
   const [dropExisting, setDropExisting] = useState(false);
@@ -129,6 +116,7 @@ export function PermitSheet({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (scanning) return;
     const payload = {
       equipmentId,
       permitType,
@@ -197,8 +185,8 @@ export function PermitSheet({
         <button type="button" className="btn btn-primary" onClick={close}>Close</button>
       ) : (
         <>
-          <button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>
-          <button type="submit" form="permit-form" className="btn btn-primary" disabled={pending || !equipmentId}>
+          <button type="button" className="btn btn-ghost" onClick={close} disabled={scanning || pending}>Cancel</button>
+          <button type="submit" form="permit-form" className="btn btn-primary" disabled={scanning || pending || !equipmentId}>
             {existing ? "Save changes" : renewing ? "Save renewal" : "Save permit"}
           </button>
         </>
@@ -211,49 +199,42 @@ export function PermitSheet({
             onError={setError}
             onPhoto={async (photo) => {
               clearError();
+              setAiNote(null);
               holdDoc(photo);
-              const form = new FormData();
-              form.set("photo", photo);
-              const r = await readPermitDocumentAction(form);
-              if (!r.ok) { setError(`${r.message} The photo will still be saved with the permit.`); return; }
-              let targetUnit = selectedUnit;
-              if (!renewing && r.matchedEquipmentId) {
-                const matched = units.find((u) => u.id === r.matchedEquipmentId);
-                if (matched) {
-                  setEquipmentId(matched.id);
-                  targetUnit = matched;
+              setScanning(true);
+              try {
+                const form = new FormData();
+                form.set("photo", photo);
+                const r = await readPermitDocumentAction(form);
+                if (!r.ok) { setError(`${r.message} The photo will still be saved with the permit.`); return; }
+                let targetUnit = selectedUnit;
+                if (!renewing && r.matchedEquipmentId) {
+                  const matched = units.find((u) => u.id === r.matchedEquipmentId);
+                  if (matched) {
+                    setEquipmentId(matched.id);
+                    targetUnit = matched;
+                  }
                 }
+                const targetEligible = targetUnit ? getEligiblePermitTypes(targetUnit.type) : Object.values(PERMIT_DEFINITIONS);
+                if (targetEligible.some((t) => t.key === r.permit_type)) setPermitType(r.permit_type);
+                if (r.permit_number) setPermitNumber(r.permit_number);
+                if (r.jurisdiction) setJurisdiction(r.jurisdiction);
+                if (r.issue_date) setIssueDate(r.issue_date);
+                setPermanent(r.permanent);
+                if (r.permanent) setExpirationDate("");
+                else if (r.expiration_date) setExpirationDate(r.expiration_date);
+                if (r.cost != null) setFee(String(r.cost));
+                if (r.notes) setNotes(r.notes);
+                const matchNote = r.matchedEquipmentId && !renewing ? " Matched unit from document." : "";
+                setAiNote({
+                  confidence: r.confidence,
+                  text: `Filled from the document.${matchNote} Review every field before saving.`,
+                });
+              } finally {
+                setScanning(false);
               }
-              const targetEligible = targetUnit ? getEligiblePermitTypes(targetUnit.type) : Object.values(PERMIT_DEFINITIONS);
-              if (targetEligible.some((t) => t.key === r.permit_type)) setPermitType(r.permit_type);
-              if (r.permit_number) setPermitNumber(r.permit_number);
-              if (r.jurisdiction) setJurisdiction(r.jurisdiction);
-              if (r.issue_date) setIssueDate(r.issue_date);
-              setPermanent(r.permanent);
-              if (r.permanent) setExpirationDate("");
-              else if (r.expiration_date) setExpirationDate(r.expiration_date);
-              if (r.cost != null) setFee(String(r.cost));
-              if (r.notes) setNotes(r.notes);
-              const matchNote = r.matchedEquipmentId && !renewing ? " Matched unit from document." : "";
-              setAiNote({
-                confidence: r.confidence,
-                text: `Filled from the document.${matchNote} Review every field before saving.`,
-              });
             }}
           />
-          {scanSlot?.((fields) => {
-            if (fields.photo) holdDoc(fields.photo);
-            if (fields.equipmentId && units.some((u) => u.id === fields.equipmentId)) handleUnitChange(fields.equipmentId);
-            if (fields.permitType) setPermitType(fields.permitType);
-            if (fields.permitNumber) setPermitNumber(fields.permitNumber);
-            if (fields.jurisdiction) setJurisdiction(fields.jurisdiction);
-            if (fields.issueDate) setIssueDate(fields.issueDate);
-            if (fields.permanent != null) setPermanent(fields.permanent);
-            if (fields.expirationDate) setExpirationDate(fields.expirationDate);
-            if (fields.fee != null) setFee(String(fields.fee));
-            if (fields.notes) setNotes(fields.notes);
-            if (fields.statusNote) setAiNote({ confidence: "medium", text: fields.statusNote });
-          })}
           <PhotoButton
             label="Attach photo only"
             busyLabel="Preparing photo…"
@@ -280,6 +261,7 @@ export function PermitSheet({
           }}
         />
 
+        <fieldset disabled={scanning || pending} className="m-0 flex flex-col gap-4 border-0 p-0">
         <div className="form-group">
           <label className="form-label" htmlFor="permit-unit">Unit</label>
           <select
@@ -398,6 +380,7 @@ export function PermitSheet({
             onChange={(e) => setNotes(e.target.value)}
           />
         </div>
+        </fieldset>
 
         {error && <p role="alert" className="text-danger text-sm">{error}</p>}
       </form>

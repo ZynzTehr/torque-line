@@ -8,6 +8,7 @@ import { requireFleet } from "@/server/fleet";
 import { listPermits } from "@/server/permitsStore";
 
 export const metadata: Metadata = { title: "Permits" };
+export const maxDuration = 300;
 
 export default function PermitsPage() {
   return (

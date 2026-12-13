@@ -52,7 +52,6 @@ export function PolicySheet({
   defaultUnitId,
   defaultCoverageType,
   lockUnit = false,
-  scanSlot,
 }: {
   open: boolean;
   onClose: () => void;
@@ -62,21 +61,6 @@ export function PolicySheet({
   defaultUnitId?: string | null;
   defaultCoverageType?: CoverageTypeKey;
   lockUnit?: boolean;
-  scanSlot?: (apply: (fields: {
-    coverageType?: CoverageTypeKey;
-    carrier?: string | null;
-    policyNumber?: string | null;
-    broker?: string | null;
-    coverageLimit?: number | null;
-    deductible?: number | null;
-    annualPremium?: number | null;
-    effectiveDate?: string | null;
-    expirationDate?: string | null;
-    notes?: string | null;
-    equipmentId?: string | null;
-    photo?: File;
-    statusNote?: string;
-  }) => void) => React.ReactNode;
 }) {
   const source = existing ?? renewing;
   const [scope, setScope] = useState<string>(source?.equipmentId ?? defaultUnitId ?? "");
@@ -106,6 +90,7 @@ export function PolicySheet({
     renewing ? nextYear(renewing.expirationDate) : (existing?.expirationDate ?? ""),
   );
   const [notes, setNotes] = useState(renewing ? "" : (existing?.notes ?? ""));
+  const [scanning, setScanning] = useState(false);
   const [aiNote, setAiNote] = useState<{ text: string; confidence: "high" | "medium" | "low" } | null>(null);
   const { file: docFile, preview, hold: holdDoc } = useHeldPhoto();
   const [dropExisting, setDropExisting] = useState(false);
@@ -147,6 +132,7 @@ export function PolicySheet({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (scanning) return;
     const num = (v: string) => (v.trim() === "" ? null : Number(v));
     const payload = {
       equipmentId: scope || null,
@@ -217,8 +203,8 @@ export function PolicySheet({
         <button type="button" className="btn btn-primary" onClick={close}>Close</button>
       ) : (
         <>
-          <button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>
-          <button type="submit" form="policy-form" className="btn btn-primary" disabled={pending}>
+          <button type="button" className="btn btn-ghost" onClick={close} disabled={scanning || pending}>Cancel</button>
+          <button type="submit" form="policy-form" className="btn btn-primary" disabled={scanning || pending}>
             {existing ? "Save changes" : renewing ? "Save renewal" : "Save policy"}
           </button>
         </>
@@ -231,54 +217,43 @@ export function PolicySheet({
             onError={setError}
             onPhoto={async (photo) => {
               clearError();
+              setAiNote(null);
               holdDoc(photo);
-              const form = new FormData();
-              form.set("photo", photo);
-              const r = await readInsuranceDocumentAction(form);
-              if (!r.ok) { setError(`${r.message} The photo will still be saved with the policy.`); return; }
-              let targetUnit = selectedUnit;
-              if (!lockUnit && !renewing && r.matchedEquipmentId) {
-                const matched = units.find((u) => u.id === r.matchedEquipmentId);
-                if (matched) {
-                  setScope(matched.id);
-                  targetUnit = matched;
+              setScanning(true);
+              try {
+                const form = new FormData();
+                form.set("photo", photo);
+                const r = await readInsuranceDocumentAction(form);
+                if (!r.ok) { setError(`${r.message} The photo will still be saved with the policy.`); return; }
+                let targetUnit = selectedUnit;
+                if (!lockUnit && !renewing && r.matchedEquipmentId) {
+                  const matched = units.find((u) => u.id === r.matchedEquipmentId);
+                  if (matched) {
+                    setScope(matched.id);
+                    targetUnit = matched;
+                  }
                 }
+                const targetEligible = getEligibleInsuranceTypes(targetUnit?.type ?? null);
+                if (targetEligible.some((t) => t.key === r.policy_type)) setCoverageType(r.policy_type);
+                if (r.carrier) setCarrier(r.carrier);
+                if (r.policy_number) setPolicyNumber(r.policy_number);
+                if (r.broker) setBroker(r.broker);
+                if (r.coverage_limit != null) setCoverageLimit(String(r.coverage_limit));
+                if (r.deductible != null) setDeductible(String(r.deductible));
+                if (r.premium != null) setAnnualPremium(String(r.premium));
+                if (r.effective_date) setEffectiveDate(r.effective_date);
+                if (r.expiration_date) setExpirationDate(r.expiration_date);
+                if (r.notes) setNotes(r.notes);
+                const matchNote = r.matchedEquipmentId && !lockUnit && !renewing ? " Matched unit from certificate." : "";
+                setAiNote({
+                  confidence: r.confidence,
+                  text: `Filled from the certificate.${matchNote} Review every field before saving.`,
+                });
+              } finally {
+                setScanning(false);
               }
-              const targetEligible = getEligibleInsuranceTypes(targetUnit?.type ?? null);
-              if (targetEligible.some((t) => t.key === r.policy_type)) setCoverageType(r.policy_type);
-              if (r.carrier) setCarrier(r.carrier);
-              if (r.policy_number) setPolicyNumber(r.policy_number);
-              if (r.broker) setBroker(r.broker);
-              if (r.coverage_limit != null) setCoverageLimit(String(r.coverage_limit));
-              if (r.deductible != null) setDeductible(String(r.deductible));
-              if (r.premium != null) setAnnualPremium(String(r.premium));
-              if (r.effective_date) setEffectiveDate(r.effective_date);
-              if (r.expiration_date) setExpirationDate(r.expiration_date);
-              if (r.notes) setNotes(r.notes);
-              const matchNote = r.matchedEquipmentId && !lockUnit && !renewing ? " Matched unit from certificate." : "";
-              setAiNote({
-                confidence: r.confidence,
-                text: `Filled from the certificate.${matchNote} Review every field before saving.`,
-              });
             }}
           />
-          {scanSlot?.((fields) => {
-            if (fields.photo) holdDoc(fields.photo);
-            if (fields.equipmentId !== undefined) {
-              if (fields.equipmentId && units.some((u) => u.id === fields.equipmentId)) handleScopeChange(fields.equipmentId);
-            }
-            if (fields.coverageType) setCoverageType(fields.coverageType);
-            if (fields.carrier) setCarrier(fields.carrier);
-            if (fields.policyNumber) setPolicyNumber(fields.policyNumber);
-            if (fields.broker) setBroker(fields.broker);
-            if (fields.coverageLimit != null) setCoverageLimit(String(fields.coverageLimit));
-            if (fields.deductible != null) setDeductible(String(fields.deductible));
-            if (fields.annualPremium != null) setAnnualPremium(String(fields.annualPremium));
-            if (fields.effectiveDate) setEffectiveDate(fields.effectiveDate);
-            if (fields.expirationDate) setExpirationDate(fields.expirationDate);
-            if (fields.notes) setNotes(fields.notes);
-            if (fields.statusNote) setAiNote({ confidence: "medium", text: fields.statusNote });
-          })}
           <PhotoButton
             label="Attach photo only"
             busyLabel="Preparing photo…"
@@ -305,6 +280,7 @@ export function PolicySheet({
           }}
         />
 
+        <fieldset disabled={scanning || pending} className="m-0 flex flex-col gap-4 border-0 p-0">
         <div className="form-group">
           <label className="form-label" htmlFor="pol-scope">Applies to</label>
           <select
@@ -382,6 +358,7 @@ export function PolicySheet({
           <label className="form-label" htmlFor="pol-notes">Notes</label>
           <textarea id="pol-notes" className="form-textarea" rows={2} maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </div>
+        </fieldset>
 
         {error && <p role="alert" className="text-danger text-sm">{error}</p>}
       </form>

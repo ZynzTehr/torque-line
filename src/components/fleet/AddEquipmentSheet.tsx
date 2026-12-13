@@ -35,6 +35,11 @@ export interface EditableUnit {
  * once a unit exists, because its schedule and history depend on it.
  */
 export function AddEquipmentSheet({ open, onClose, existing }: { open: boolean; onClose: () => void; existing?: EditableUnit }) {
+  if (!open) return null;
+  return <AddEquipmentSheetContent onClose={onClose} existing={existing} />;
+}
+
+function AddEquipmentSheetContent({ onClose, existing }: { onClose: () => void; existing?: EditableUnit }) {
   const router = useRouter();
   const [type, setType] = useState<UnitType>(existing?.type ?? "tractor");
   const [unitNumber, setUnitNumber] = useState(existing?.unitNumber ?? "");
@@ -55,17 +60,6 @@ export function AddEquipmentSheet({ open, onClose, existing }: { open: boolean; 
   const existingPhoto = existing?.photoId && !dropExistingPhoto && !photo ? existing.photoId : null;
 
   function close() {
-    if (!existing) {
-      setType("tractor");
-      setUnitNumber("");
-      setYear("");
-      setMake("");
-      setModel("");
-      setEngineSize("");
-      setVin("");
-      setStartingReading("");
-      setNotes("");
-    }
     setVinMessage(null);
     holdPhoto(null);
     setDropExistingPhoto(false);
@@ -170,7 +164,7 @@ export function AddEquipmentSheet({ open, onClose, existing }: { open: boolean; 
   }[type];
 
   return (
-    <Sheet open={open} onClose={close} title={existing ? `Edit unit ${existing.unitNumber}` : "Add equipment"}
+    <Sheet open={true} onClose={close} title={existing ? `Edit unit ${existing.unitNumber}` : "Add equipment"}
       footer={<>
         <button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>
         <button type="submit" form="equipment-form" className="btn btn-primary" disabled={pending || vinBusy}>
