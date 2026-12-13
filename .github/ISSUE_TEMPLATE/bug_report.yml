@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a broken flow, calculation bug, or UI regression in Torqueline
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Equipment, PM schedules & maintenance
+        - Fuel, service records & meter readings
+        - Permits & insurance
+        - AI photo readers & diagnostics
+        - Auth, settings & platform admin
+        - Export & FleetPulse backup import
+        - CI, Neon & Vercel deployment
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Describe the actual behavior and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include equipment type, viewport (desktop or phone), or sample input if relevant.
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Production URL, preview deployment, or local commit SHA plus browser/device.
+      placeholder: "Production / Chrome on macOS"
+    validations:
+      required: false
