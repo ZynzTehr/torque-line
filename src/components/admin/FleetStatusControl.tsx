@@ -3,23 +3,24 @@
 import { useState } from "react";
 import { setFleetStatusAction } from "@/app/(app)/admin/actions";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import type { FleetStatus } from "@/server/fleetStore";
 
 /** Reactivating is one tap; deactivating asks for confirmation and an optional note, such as the payment reason. */
 export function FleetStatusControl({ fleetId, email, status }: { fleetId: string; email: string; status: FleetStatus }) {
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
 
   async function apply(next: FleetStatus) {
-    setPending(true);
-    setError(null);
-    const r = await setFleetStatusAction(fleetId, next, next === "inactive" ? note : undefined);
-    setPending(false);
+    const r = await run(() => setFleetStatusAction(fleetId, next, next === "inactive" ? note : undefined));
+    if (!r) return;
     if (!r.ok) { setError(r.message); return; }
     setConfirming(false);
     setNote("");
+    toast(next === "active" ? `Reactivated ${email}` : `Deactivated ${email}`);
   }
 
   if (status === "inactive") {

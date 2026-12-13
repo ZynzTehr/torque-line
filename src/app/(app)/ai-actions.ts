@@ -5,13 +5,13 @@ import { getDb } from "@/db";
 import { buildDiagnosisTurn, buildRefineTurn, runDiagnosis, type StoredTurn } from "@/ai/diagnose";
 import type { CauseStatus } from "@/ai/diagnosis";
 import { anthropicTransport, type AiFailure } from "@/ai/structured";
-import { imageBlock, lookupIntervals, readFuelReceipt, readMeter, readServiceReceipt, type ImageType } from "@/ai/tasks";
+import { imageBlock, lookupIntervals, matchUnitByVinOrNumber, readFuelReceipt, readInsuranceDocument, readMeter, readPermitDocument, readServiceReceipt, type ImageType } from "@/ai/tasks";
 import { consumeAiRequest } from "@/server/aiQuota";
 import { fileToImageBlock, MAX_IMAGES } from "@/server/aiImages";
 import { appendTurn, createSession, getSession, markCause, replaceCauses, resolveSession } from "@/server/diagnosticsStore";
-import { getEquipment } from "@/server/equipmentStore";
+import { getEquipment, listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
-import { addSchedule } from "@/server/scheduleStore";
+import { acceptSchedules } from "@/server/scheduleStore";
 import { listAttachments, readAttachment, saveAttachment } from "@/server/attachmentsStore";
 import { guarded } from "@/server/guarded";
 import { neonObjectStore } from "@/server/objectStore";
@@ -70,6 +70,36 @@ export async function readFuelReceiptAction(form: FormData) {
   });
 }
 
+export async function readPermitDocumentAction(form: FormData) {
+  return guarded("readPermitDocumentAction", async () => {
+    const ctx = await requireFleet();
+    const image = await fileToImageBlock(form.get("photo"));
+    if (!image.ok) return { ok: false as const, message: image.message };
+    if (!(await spend(ctx.fleetId)).ok) return aiFailure("quota");
+    const r = await readPermitDocument(anthropicTransport(), image.block);
+    if (!r.ok) return aiFailure(r.code);
+    if (!r.data.is_permit_document) return { ok: false as const, message: "That doesn't look like a permit or registration document.", manual: true };
+    const units = await listEquipment(getDb(), ctx.fleetId);
+    const matchedEquipmentId = matchUnitByVinOrNumber(units, r.data.vin, r.data.unit_number);
+    return { ok: true as const, ...r.data, matchedEquipmentId };
+  });
+}
+
+export async function readInsuranceDocumentAction(form: FormData) {
+  return guarded("readInsuranceDocumentAction", async () => {
+    const ctx = await requireFleet();
+    const image = await fileToImageBlock(form.get("photo"));
+    if (!image.ok) return { ok: false as const, message: image.message };
+    if (!(await spend(ctx.fleetId)).ok) return aiFailure("quota");
+    const r = await readInsuranceDocument(anthropicTransport(), image.block);
+    if (!r.ok) return aiFailure(r.code);
+    if (!r.data.is_insurance_document) return { ok: false as const, message: "That doesn't look like an insurance certificate or policy.", manual: true };
+    const units = await listEquipment(getDb(), ctx.fleetId);
+    const matchedEquipmentId = matchUnitByVinOrNumber(units, r.data.vin, r.data.unit_number);
+    return { ok: true as const, ...r.data, matchedEquipmentId };
+  });
+}
+
 export async function lookupIntervalsAction(equipmentId: string) {
   return guarded("lookupIntervalsAction", async () => {
     const ctx = await requireFleet();
@@ -82,16 +112,17 @@ export async function lookupIntervalsAction(equipmentId: string) {
 }
 
 /** Nothing the AI suggests is saved until the owner picks the items to keep. */
-export async function acceptIntervalsAction(equipmentId: string, items: { name: string; category: "PM-A" | "PM-B" | "PM-C" | "Annual"; mileageInterval: number | null; timeInterval: number | null; description: string; sourceDetail: string }[]) {
+export async function acceptIntervalsAction(
+  equipmentId: string,
+  items: { name: string; category: "PM-A" | "PM-B" | "PM-C" | "Annual"; mileageInterval: number | null; timeInterval: number | null; description: string; sourceDetail: string }[],
+  mode: "add" | "replace" = "add",
+) {
   return guarded("acceptIntervalsAction", async () => {
     const { fleetId } = await requireFleet();
-    const added: string[] = [];
-    for (const item of items.slice(0, 40)) {
-      const r = await addSchedule(getDb(), fleetId, equipmentId, { ...item, source: "ai_accepted" });
-      if (r.ok) added.push(item.name);
-    }
-    if (added.length) refresh();
-    return { ok: true as const, added: added.length, skipped: Math.min(items.length, 40) - added.length };
+    const r = await acceptSchedules(getDb(), fleetId, equipmentId, items, mode);
+    if (!r.ok) return r;
+    if (r.added + r.updated + r.removed > 0) refresh();
+    return r;
   });
 }
 

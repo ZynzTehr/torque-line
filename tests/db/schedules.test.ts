@@ -1,7 +1,9 @@
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as schema from "@/db/schema";
 import { DEFAULT_TEMPLATES } from "@/domain/templates";
-import { addSchedule, applyDefaultSchedule, deleteSchedule, listSchedules, updateSchedule } from "@/server/scheduleStore";
+import { acceptSchedules, addSchedule, applyDefaultSchedule, deleteSchedule, listSchedules, updateSchedule } from "@/server/scheduleStore";
+import { logService } from "@/server/serviceStore";
 import { createTestDb, seedFleet, type TestDb } from "../helpers/testDb";
 
 let db: TestDb;
@@ -51,5 +53,45 @@ describe("schedule store", () => {
     expect(await updateSchedule(db, a.fleetId, item.id, { enabled: false, mileageInterval: 20000 })).toMatchObject({ ok: true });
     const after = (await listSchedules(db, a.fleetId, a.equipmentId)).find((s) => s.id === item.id);
     expect(after).toMatchObject({ enabled: false, mileageInterval: 20000 });
+  });
+
+  it("replaces schedules in place by name so linked service_records keep their schedule_id and last-service baseline", async () => {
+    const [existing] = await listSchedules(db, a.fleetId, a.equipmentId);
+    const logged = await logService(db, { fleetId: a.fleetId, userId: "user-a" }, {
+      equipmentId: a.equipmentId,
+      scheduleId: existing.id,
+      date: "2026-10-01",
+      reading: 450000,
+      cost: 350,
+    });
+    expect(logged.ok).toBe(true);
+    if (!logged.ok) return;
+
+    // Replace with the same name (case-insensitive) at a new interval + one brand-new item.
+    const replaced = await acceptSchedules(db, a.fleetId, a.equipmentId, [
+      { name: existing.name.toUpperCase(), category: "PM-A", mileageInterval: 25000, timeInterval: 120, description: "OEM updated" },
+      { name: "Valve lash adjustment", category: "PM-C", mileageInterval: 150000, timeInterval: null, description: "OEM overhead" },
+    ], "replace");
+    expect(replaced).toMatchObject({ ok: true, added: 1, updated: 1, skipped: 0 });
+    expect(replaced.ok && replaced.removed).toBeGreaterThan(0);
+
+    const after = await listSchedules(db, a.fleetId, a.equipmentId);
+    expect(after).toHaveLength(2);
+    const updatedRow = after.find((s) => s.id === existing.id);
+    expect(updatedRow).toBeDefined();
+    expect(updatedRow?.mileageInterval).toBe(25000);
+    expect(updatedRow?.lastServiceDate).toBe("2026-10-01");
+    expect(updatedRow?.lastServiceMileage).toBe(450000);
+
+    // Service record still points to the same schedule row!
+    const [svc] = await db.select().from(schema.serviceRecords).where(eq(schema.serviceRecords.id, logged.record.id));
+    expect(svc.scheduleId).toBe(existing.id);
+
+    // Add mode skips existing names and inserts only new ones.
+    const added = await acceptSchedules(db, a.fleetId, a.equipmentId, [
+      { name: "Valve lash adjustment", category: "PM-C", mileageInterval: 150000, timeInterval: null },
+      { name: "Air dryer cartridge", category: "PM-B", mileageInterval: 60000, timeInterval: 365 },
+    ], "add");
+    expect(added).toEqual({ ok: true, added: 1, updated: 0, removed: 0, skipped: 1 });
   });
 });

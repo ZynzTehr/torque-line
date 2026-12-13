@@ -5,6 +5,7 @@ import { Icon } from "@/components/Icon";
 
 type Theme = "dark" | "light" | "system";
 const KEY = "torqueline_theme";
+const EVENT = "torqueline-theme-change";
 
 /** Runs before paint (see layout.tsx) so the saved theme never flashes. */
 export const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem("${KEY}");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t)}catch(e){}`;
@@ -14,19 +15,31 @@ function apply(theme: Theme) {
   else document.documentElement.setAttribute("data-theme", theme);
 }
 
+function readStored(): Theme {
+  try {
+    const saved = localStorage.getItem(KEY);
+    if (saved === "dark" || saved === "light") return saved;
+  } catch { /* storage unavailable: follow the system */ }
+  return "system";
+}
+
 export function ThemeSwitcher() {
   const [theme, setTheme] = useState<Theme>("system");
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- sync from storage after hydration
-      if (saved === "dark" || saved === "light") setTheme(saved);
-    } catch { /* storage unavailable: follow the system */ }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync from storage after hydration
+    setTheme(readStored());
+    const onChange = (e: Event) => {
+      const next = (e as CustomEvent<Theme>).detail;
+      if (next === "dark" || next === "light" || next === "system") setTheme(next);
+    };
+    window.addEventListener(EVENT, onChange);
+    return () => window.removeEventListener(EVENT, onChange);
   }, []);
   const choose = (next: Theme) => {
     setTheme(next);
     apply(next);
     try { localStorage.setItem(KEY, next); } catch { /* not remembered */ }
+    window.dispatchEvent(new CustomEvent<Theme>(EVENT, { detail: next }));
   };
   const options: { value: Theme; label: string; icon: "moon" | "sun" | "monitor" }[] = [
     { value: "dark", label: "Dark", icon: "moon" },

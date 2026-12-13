@@ -41,6 +41,18 @@ describe("database-level fleet isolation", () => {
     await expect(db.insert(schema.diagnosticSessions).values({
       fleetId: a.fleetId, equipmentId: b.equipmentId, symptom: "Won't start", createdBy: "user-a",
     })).rejects.toThrow();
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: b.equipmentId, permitType: "irp", permitNumber: "IRP-1", expirationDate: "2027-01-01", createdBy: "user-a",
+    })).rejects.toThrow();
+    await expect(db.insert(schema.insurancePolicies).values({
+      fleetId: a.fleetId, equipmentId: b.equipmentId, coverageType: "physical_damage", carrier: "Progressive", policyNumber: "POL-1", expirationDate: "2027-01-01", createdBy: "user-a",
+    })).rejects.toThrow();
+  });
+
+  it("allows fleet-wide master insurance policies with null equipmentId while rejecting cross-fleet units", async () => {
+    await expect(db.insert(schema.insurancePolicies).values({
+      fleetId: a.fleetId, equipmentId: null, coverageType: "auto_liability", carrier: "Progressive", policyNumber: "MASTER-1", expirationDate: "2027-01-01", createdBy: "user-a",
+    })).resolves.toBeDefined();
   });
 });
 
@@ -80,6 +92,38 @@ describe("other invariants", () => {
   it("requires every PM schedule to have a mileage or time trigger", async () => {
     await expect(db.insert(schema.maintenanceSchedules).values({
       fleetId: a.fleetId, equipmentId: a.equipmentId, name: "Mystery", category: "PM-A",
+    })).rejects.toThrow();
+  });
+
+  it("enforces permit expiration, non-negative fees, and date ordering", async () => {
+    // Non-permanent permit without expiration fails
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "irp", permitNumber: "IRP-NO-EXP", permanent: false, createdBy: "user-a",
+    })).rejects.toThrow();
+    // Permanent permit with expiration fails
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "trailer_registration", permitNumber: "PERM-BAD", permanent: true, expirationDate: "2027-01-01", createdBy: "user-a",
+    })).rejects.toThrow();
+    // Negative fee fails
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "irp", permitNumber: "IRP-NEG", expirationDate: "2027-01-01", fee: -5, createdBy: "user-a",
+    })).rejects.toThrow();
+    // Expiration before issue fails
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "irp", permitNumber: "IRP-ORD", issueDate: "2027-05-01", expirationDate: "2027-01-01", createdBy: "user-a",
+    })).rejects.toThrow();
+    // Permanent permit without expiration succeeds
+    await expect(db.insert(schema.permits).values({
+      fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "trailer_registration", permitNumber: "PERM-OK", permanent: true, createdBy: "user-a",
+    })).resolves.toBeDefined();
+  });
+
+  it("enforces insurance amount bounds and effective/expiration ordering", async () => {
+    await expect(db.insert(schema.insurancePolicies).values({
+      fleetId: a.fleetId, coverageType: "cargo", carrier: "Great West", policyNumber: "POL-NEG", annualPremium: -1, expirationDate: "2027-01-01", createdBy: "user-a",
+    })).rejects.toThrow();
+    await expect(db.insert(schema.insurancePolicies).values({
+      fleetId: a.fleetId, coverageType: "cargo", carrier: "Great West", policyNumber: "POL-ORD", effectiveDate: "2027-06-01", expirationDate: "2027-01-01", createdBy: "user-a",
     })).rejects.toThrow();
   });
 });

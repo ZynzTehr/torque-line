@@ -3,6 +3,8 @@
 import { useOptimistic, useState, useTransition, type FormEvent } from "react";
 import { addAdminAction, removeAdminAction, setAdminRoleAction } from "@/app/(app)/admin/actions";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { isPlatformRole, type PlatformRole } from "@/domain/adminPermissions";
 
 export interface AdminView { userId: string; email: string | null; role: PlatformRole; closed: boolean }
@@ -24,20 +26,19 @@ function RoleSelect({ id, value, disabled, onChange, label }: {
 /** One admin. Your own row has no controls: nobody can demote or remove themselves. */
 function AdminRow({ admin, isSelf }: { admin: AdminView; isSelf: boolean }) {
   const [confirming, setConfirming] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, run: runAction } = useAction();
+  const { toast } = useToast();
   // Shows the chosen role while it saves; the server's role comes back with the refresh, or stays if it failed.
   const [role, showRole] = useOptimistic(admin.role);
   const [saving, startSaving] = useTransition();
   const email = admin.email ?? "Unknown email";
 
-  async function run(action: () => ReturnType<typeof removeAdminAction>) {
-    setPending(true);
-    setError(null);
-    const r = await action();
-    setPending(false);
+  async function run(action: () => ReturnType<typeof removeAdminAction>, successMessage: string) {
+    const r = await runAction(action);
+    if (!r) return;
     if (!r.ok) { setError(r.message); return; }
     setConfirming(false);
+    toast(successMessage);
   }
 
   return (
@@ -53,7 +54,7 @@ function AdminRow({ admin, isSelf }: { admin: AdminView; isSelf: boolean }) {
             <RoleSelect id={`role-${admin.userId}`} label={`Role for ${email}`} value={role} disabled={pending || saving}
               onChange={(next) => startSaving(async () => {
                 showRole(next);
-                await run(() => setAdminRoleAction(admin.userId, next));
+                await run(() => setAdminRoleAction(admin.userId, next), `Updated ${email} to ${ROLE_LABEL[next]}`);
               })} />
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConfirming(true)}>Remove</button>
           </div>
@@ -63,7 +64,7 @@ function AdminRow({ admin, isSelf }: { admin: AdminView; isSelf: boolean }) {
       <Sheet open={confirming} onClose={() => setConfirming(false)} title="Remove admin?"
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
-          <button type="button" className="btn btn-danger" disabled={pending} onClick={() => run(() => removeAdminAction(admin.userId))}>
+          <button type="button" className="btn btn-danger" disabled={pending} onClick={() => run(() => removeAdminAction(admin.userId), `Removed ${email} from admins`)}>
             {pending ? "Removing…" : "Remove"}
           </button>
         </>}>
@@ -79,16 +80,15 @@ function AdminRow({ admin, isSelf }: { admin: AdminView; isSelf: boolean }) {
 function AddAdmin() {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<PlatformRole>("support");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setPending(true);
-    setError(null);
-    const r = await addAdminAction(email, role);
-    setPending(false);
+    const r = await run(() => addAdminAction(email, role));
+    if (!r) return;
     if (!r.ok) { setError(r.message); return; }
+    toast(`Added ${email} as ${ROLE_LABEL[role]}`);
     setEmail("");
     setRole("support");
   }

@@ -681,7 +681,9 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
   width: 100%;
   max-width: 540px;
   max-height: 90vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   box-shadow: var(--shadow-lg);
   animation: slideUp var(--transition-base);
 }
@@ -690,6 +692,7 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   padding: 1.25rem 1.5rem 0.75rem;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -713,6 +716,11 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
 }
 
 .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 1.25rem 1.5rem;
   display: flex;
   flex-direction: column;
@@ -720,6 +728,7 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
 }
 
 .modal-footer {
+  flex-shrink: 0;
   padding: 0.75rem 1.5rem 1.25rem;
   display: flex;
   gap: 0.5rem;
@@ -993,6 +1002,24 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
 .toast-error { border-color: var(--status-red); }
 .toast-info { border-color: var(--accent); }
 
+@media (max-width: 767px) {
+  .toast-container {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom));
+    left: 1rem;
+    right: 1rem;
+  }
+
+  .toast {
+    max-width: none;
+  }
+}
+
+.photo-drop-active {
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 /* --- Mobile Toggle --- */
 .mobile-toggle {
   display: none;
@@ -1187,6 +1214,7 @@ h3 { font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
 }
 
 @media (prefers-color-scheme: light) {
+  :root:not([data-theme]),
   :root[data-theme="system"] {
     --bg-base: #f8fafc;
     --bg-surface: #ffffff;
@@ -2301,7 +2329,11 @@ html[data-gear-style="stealth"] .gear-keyway {
 .dashboard-app .dashboard-gears-stage.scroll-highlight { opacity: .17 !important; filter: none; }
 .dashboard-app .card, .dashboard-app .stat-card { backdrop-filter: none; -webkit-backdrop-filter: none; }
 .dashboard-app .btn-primary:hover, .dashboard-app .equipment-card:hover { box-shadow: none; }
-.dashboard-app button:focus-visible, .dashboard-app a:focus-visible, .fleet-register-wrap:focus-visible {
+.dashboard-app button:focus-visible,
+.dashboard-app a:focus-visible,
+.modal button:focus-visible,
+.modal a:focus-visible,
+.fleet-register-wrap:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 3px;
 }
 .workboard-header .header-actions { display: flex; align-items: center; gap: .6rem; }
@@ -2404,26 +2436,19 @@ html[data-gear-style="stealth"] .gear-keyway {
 
 .fleet-summary.fuel-spending > div { flex-direction: column-reverse; align-items: flex-start; gap: .25rem; }
 
-/* Shared expanding notes fields: the measuring field stays outside the layout. */
+/* Expanding multi-line notes and symptom fields with a clean scroll cap. */
 textarea, textarea.form-textarea, textarea.form-input {
-  min-height: 0;
-  height: calc(1.5em + 1rem + 2px);
+  min-height: 4.5rem;
+  max-height: 20rem;
+  height: auto;
   line-height: 1.5;
-  resize: none;
-  overflow-y: hidden;
-  transition: height 180ms ease, border-color var(--transition-fast), box-shadow var(--transition-fast);
+  field-sizing: content;
+  resize: vertical;
+  overflow-y: auto;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
-textarea.textarea-measure {
-  position: fixed;
-  left: -10000px;
-  top: 0;
-  height: 0 !important;
-  min-height: 0 !important;
-  max-height: none !important;
-  visibility: hidden;
-  pointer-events: none;
-  border-style: solid;
-  transition: none;
+textarea[rows="4"] {
+  min-height: 7.5rem;
 }
 @media (prefers-reduced-motion: reduce) {
   textarea, textarea.form-textarea, textarea.form-input { transition: none; }

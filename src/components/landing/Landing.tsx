@@ -1,17 +1,77 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { PixelRippleButton } from "@/components/fx/PixelRippleButton";
 import { BRAND_ITEMS, FEATURE_ITEMS, type BrandItem, type FeatureItem } from "./landingData";
+
+interface LandingNavContextValue {
+  leaving: boolean;
+  navigate: (href: string) => void;
+}
+
+const LandingNavContext = createContext<LandingNavContextValue>({
+  leaving: false,
+  navigate: () => undefined,
+});
+
+/** Primary (and optional secondary) CTA rendered inside the landing hero; session-aware via Suspense. */
+export function LandingCta({
+  primaryHref,
+  primaryLabel,
+  secondaryHref,
+  secondaryLabel,
+}: {
+  primaryHref: string;
+  primaryLabel: string;
+  secondaryHref?: string;
+  secondaryLabel?: string;
+}) {
+  const router = useRouter();
+  const { leaving, navigate } = useContext(LandingNavContext);
+
+  useEffect(() => {
+    router.prefetch(primaryHref);
+    if (secondaryHref) router.prefetch(secondaryHref);
+  }, [router, primaryHref, secondaryHref]);
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      <PixelRippleButton onActivate={() => navigate(primaryHref)} disabled={leaving}>
+        <span>{primaryLabel}</span>
+        <svg className="pixel-arrow-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <line x1="5" y1="12" x2="19" y2="12" />
+          <polyline points="12 5 19 12 12 19" />
+        </svg>
+      </PixelRippleButton>
+      {secondaryHref && secondaryLabel && (
+        <Link
+          href={secondaryHref}
+          className="text-secondary hover:text-fg text-sm underline-offset-4 transition-colors hover:underline"
+        >
+          Already have an account? {secondaryLabel}
+        </Link>
+      )}
+    </div>
+  );
+}
 
 /**
  * Landing sequence (ported timeline): the logo draws itself (0s), docks top-left (1.5s),
  * the wordmark draws beside it, then the hero and carousels fade in (2.6s).
  * Under reduced motion every step happens immediately.
  */
-export function Landing({ primaryHref, primaryLabel }: { primaryHref: string; primaryLabel: string }) {
+export function Landing({
+  cta,
+  primaryHref,
+  primaryLabel,
+}: {
+  cta?: ReactNode;
+  primaryHref?: string;
+  primaryLabel?: string;
+}) {
   const router = useRouter();
   const [docked, setDocked] = useState(false);
   const [heroVisible, setHeroVisible] = useState(false);
@@ -19,61 +79,66 @@ export function Landing({ primaryHref, primaryLabel }: { primaryHref: string; pr
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
-    router.prefetch(primaryHref);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     timers.current.push(setTimeout(() => setDocked(true), reduced ? 0 : 1500));
     timers.current.push(setTimeout(() => setHeroVisible(true), reduced ? 0 : 2600));
+    const onPageShow = () => setLeaving(false);
+    window.addEventListener("pageshow", onPageShow);
     const pending = timers.current;
-    return () => pending.forEach(clearTimeout);
-  }, [router, primaryHref]);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+      pending.forEach(clearTimeout);
+    };
+  }, []);
 
-  const enter = useCallback(() => {
+  const navigate = useCallback((href: string) => {
     if (leaving) return;
     setLeaving(true);
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    timers.current.push(setTimeout(() => router.push(primaryHref), reduced ? 0 : 200));
-  }, [leaving, router, primaryHref]);
+    timers.current.push(setTimeout(() => router.push(href), reduced ? 0 : 200));
+  }, [leaving, router]);
 
   return (
-    <div className={leaving ? "landing-fade-out" : undefined}>
-      <div className="landing-page" id="landing-stage">
-        <div className="landing-grid-bg" />
+    <LandingNavContext.Provider value={{ leaving, navigate }}>
+      <div className={leaving ? "landing-fade-out" : undefined}>
+        <div className="landing-page" id="landing-stage">
+          <div className="landing-grid-bg" />
 
-        <div className={`landing-brand-container${docked ? " brand-docked" : ""}`} id="landing-brand">
-          <div className="landing-logo-box">
-            <LogoMark />
-          </div>
-          <div className="landing-text-box">
-            <svg className="landing-brand-text-svg" viewBox="0 0 178 50" xmlns="http://www.w3.org/2000/svg" role="img" aria-label={BRAND.name}>
-              <text x="0" y="39" className="brand-draw-text">{BRAND.name}</text>
-            </svg>
-          </div>
-        </div>
-
-        <div className={`landing-hero${heroVisible ? " hero-visible" : ""}`} id="landing-hero">
-          <div className="landing-hero-center">
-            <p className="landing-eyebrow">Commercial fleet maintenance</p>
-            <h1 className="landing-tagline">Stay Ahead of Overdue Service</h1>
-            <PixelRippleButton onActivate={enter} disabled={leaving}>
-              <span>{primaryLabel}</span>
-              <svg className="pixel-arrow-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="5" y1="12" x2="19" y2="12" />
-                <polyline points="12 5 19 12 12 19" />
+          <div className={`landing-brand-container${docked ? " brand-docked" : ""}`} id="landing-brand">
+            <div className="landing-logo-box">
+              <LogoMark />
+            </div>
+            <div className="landing-text-box">
+              <svg className="landing-brand-text-svg" viewBox="0 0 178 50" xmlns="http://www.w3.org/2000/svg" role="img" aria-label={BRAND.name}>
+                <text x="0" y="39" className="brand-draw-text">{BRAND.name}</text>
               </svg>
-            </PixelRippleButton>
+            </div>
           </div>
 
-          <div className="landing-carousels-wrapper">
-            <Carousel direction="rtl" label={`${BRAND.name} capabilities`}>
-              {FEATURE_ITEMS.map((item) => <FeatureCard key={item.title} item={item} />)}
-            </Carousel>
-            <Carousel direction="ltr" label="Equipment and powertrains we track">
-              {BRAND_ITEMS.map((item) => <BrandCard key={item.name} item={item} />)}
-            </Carousel>
+          <div className={`landing-hero${heroVisible ? " hero-visible" : ""}`} id="landing-hero">
+            <div className="landing-hero-center">
+              <p className="landing-eyebrow">Commercial fleet maintenance</p>
+              <h1 className="landing-tagline">Stay Ahead of Overdue Service</h1>
+              {cta ?? (
+                <LandingCta
+                  primaryHref={primaryHref ?? "/dashboard"}
+                  primaryLabel={primaryLabel ?? "Open my fleet"}
+                />
+              )}
+            </div>
+
+            <div className="landing-carousels-wrapper">
+              <Carousel direction="rtl" label={`${BRAND.name} capabilities`}>
+                {FEATURE_ITEMS.map((item) => <FeatureCard key={item.title} item={item} />)}
+              </Carousel>
+              <Carousel direction="ltr" label="Equipment and powertrains we track">
+                {BRAND_ITEMS.map((item) => <BrandCard key={item.name} item={item} />)}
+              </Carousel>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </LandingNavContext.Provider>
   );
 }
 

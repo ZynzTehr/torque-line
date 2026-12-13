@@ -89,7 +89,7 @@ test("units and service records can be corrected, removed, and found fleet-wide"
   await page.getByRole("dialog").getByRole("button", { name: "Remove unit" }).click();
   await page.waitForURL("**/equipment");
   await page.goto(unitUrl);
-  await expect(page.getByRole("heading", { name: "This page could not be found." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Unit not found|This page could not be found\./ })).toBeVisible();
 
   await page.goto("/equipment");
   await page.getByRole("button", { name: /^\+ Add/ }).first().click();

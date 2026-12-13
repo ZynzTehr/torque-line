@@ -69,6 +69,22 @@ describe("attachments", () => {
     expect(await saveAttachment(db, store, { fleetId: a.fleetId, userId: "user-a" }, { kind: "fuel_receipt", parentId: rec.id, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: false, code: "not-found" });
   });
 
+  it("supports permit documents, insurance documents, and unit photos with fleet isolation", async () => {
+    const actorA = { fleetId: a.fleetId, userId: "user-a" };
+    const actorB = { fleetId: b.fleetId, userId: "user-b" };
+    const [permit] = await db.insert(schema.permits).values({ fleetId: a.fleetId, equipmentId: a.equipmentId, permitType: "irp", permitNumber: "IRP-99", expirationDate: "2027-01-01", createdBy: "user-a" }).returning();
+    const [policy] = await db.insert(schema.insurancePolicies).values({ fleetId: a.fleetId, coverageType: "auto_liability", carrier: "Great West", policyNumber: "GW-1", expirationDate: "2027-01-01", createdBy: "user-a" }).returning();
+
+    expect(await saveAttachment(db, store, actorA, { kind: "permit_document", parentId: permit.id, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: true });
+    expect(await saveAttachment(db, store, actorB, { kind: "permit_document", parentId: permit.id, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: false, code: "not-found" });
+
+    expect(await saveAttachment(db, store, actorA, { kind: "insurance_document", parentId: policy.id, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: true });
+    expect(await saveAttachment(db, store, actorB, { kind: "insurance_document", parentId: policy.id, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: false, code: "not-found" });
+
+    expect(await saveAttachment(db, store, actorA, { kind: "unit_photo", parentId: a.equipmentId, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: true });
+    expect(await saveAttachment(db, store, actorB, { kind: "unit_photo", parentId: a.equipmentId, bytes: jpeg, contentType: "image/jpeg" })).toMatchObject({ ok: false, code: "not-found" });
+  });
+
   it("finds the newest receipt per record and removes a record's files from storage, only within the fleet", async () => {
     const actorA = { fleetId: a.fleetId, userId: "user-a" };
     const [rec] = await db.insert(schema.serviceRecords).values({ fleetId: a.fleetId, equipmentId: a.equipmentId, date: "2026-10-02", serviceType: "Tires", createdBy: "user-a" }).returning();

@@ -3,10 +3,25 @@
 import { useState, type FormEvent } from "react";
 import { recordReadingAction } from "@/app/(app)/actions";
 import { readMeterAction } from "@/app/(app)/ai-actions";
-import { PhotoButton } from "./PhotoButton";
+import { PhotoButton, ReceiptPreview, useHeldPhoto } from "./PhotoButton";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import { formatMileage } from "@/domain/format";
 import type { BoardEquipment } from "@/domain/workboard";
+
+type Confidence = "high" | "medium" | "low";
+const CONFIDENCE_BADGE: Record<Confidence, string> = {
+  high: "badge-green",
+  medium: "badge-yellow",
+  low: "badge-red",
+};
+
+interface AiReadingResult {
+  value: number | null;
+  confidence: Confidence;
+  notes: string;
+}
 
 /** Enter a meter reading. A lower value is never saved without an explicit, explained confirmation. */
 export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; open: boolean; onClose: () => void }) {
@@ -16,23 +31,27 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
   const [value, setValue] = useState("");
   const [lower, setLower] = useState<{ current: number; next: number } | null>(null);
   const [note, setNote] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [aiNote, setAiNote] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiReadingResult | null>(null);
+  const { preview, hold: holdPhoto } = useHeldPhoto();
+  const { pending, error, setError, clearError, run } = useAction();
+  const { toast } = useToast();
 
-  const reset = () => { setValue(""); setLower(null); setNote(""); setError(null); setAiNote(null); };
+  const reset = () => { setValue(""); setLower(null); setNote(""); clearError(); setAiResult(null); holdPhoto(null); };
   const close = () => { reset(); onClose(); };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setPending(true);
-    setError(null);
-    const result = await recordReadingAction({
-      equipmentId: unit.id, value: Number(value),
+    const numericValue = Number(value);
+    const result = await run(() => recordReadingAction({
+      equipmentId: unit.id, value: numericValue,
       ...(lower ? { confirmLower: true, note } : {}),
-    });
-    setPending(false);
-    if (result.ok) return close();
+    }));
+    if (!result) return;
+    if (result.ok) {
+      toast(`Unit ${unit.unitNumber} updated to ${formatMileage(numericValue)} ${suffix}`);
+      close();
+      return;
+    }
     if (result.code === "needs-confirmation") { setLower({ current: result.current, next: result.next }); return; }
     setError(result.message);
   }
@@ -47,19 +66,62 @@ export function ReadingSheet({ unit, open, onClose }: { unit: BoardEquipment; op
       </>}>
       <form id="reading-form" onSubmit={submit} className="flex flex-col gap-4">
         <p className="text-secondary text-sm">On file: <strong className="text-fg">{current == null ? "No reading yet" : `${formatMileage(current)} ${suffix}`}</strong></p>
-        <PhotoButton label={hours ? "Read hours from photo" : "Read odometer from photo"} onPhoto={async (photo) => {
-          setError(null);
-          const form = new FormData();
-          form.set("equipmentId", unit.id);
-          form.set("photo", photo);
-          const r = await readMeterAction(form);
-          if (!r.ok) { setError(r.message); return; }
-          if (r.value == null) { setAiNote(r.notes || "No meter reading was visible. Enter it manually."); return; }
-          setValue(String(r.value));
-          setLower(null);
-          setAiNote(`Read ${formatMileage(r.value)} ${suffix} (${r.confidence} confidence). Check it against the display before saving.`);
-        }} />
-        {aiNote && <p className="text-secondary text-sm" role="status">{aiNote}</p>}
+        {hours && (
+          <p className="text-secondary rounded border border-line bg-surface-muted px-3 py-2 text-xs">
+            Reefer display tip: Thermo King: Menu &gt; Hourmeters/Gauges; Carrier: Unit/Engine Hours.
+          </p>
+        )}
+        <PhotoButton
+          label={hours ? "Read hours from photo" : "Read odometer from photo"}
+          onError={setError}
+          onPhoto={async (photo) => {
+            clearError();
+            setAiResult(null);
+            holdPhoto(photo);
+            const form = new FormData();
+            form.set("equipmentId", unit.id);
+            form.set("photo", photo);
+            const r = await readMeterAction(form);
+            if (!r.ok) { setError(r.message); return; }
+            setAiResult({ value: r.value, confidence: r.confidence, notes: r.notes });
+            if (r.value != null) {
+              setValue(String(r.value));
+              setLower(null);
+            }
+          }}
+        />
+        <ReceiptPreview
+          preview={preview}
+          savedId={null}
+          alt="Meter photo"
+          caption="Meter photo"
+          onRemove={() => { holdPhoto(null); setAiResult(null); clearError(); }}
+        />
+        {aiResult && (
+          <div
+            role="status"
+            className={aiResult.confidence === "low" || aiResult.value == null
+              ? "alert-item alert-item-yellow flex-col items-start gap-1 text-sm"
+              : "rounded border border-line bg-surface-muted px-3 py-2 text-sm"}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {aiResult.value != null ? (
+                <strong>Read {formatMileage(aiResult.value)} {suffix}</strong>
+              ) : (
+                <strong>No meter reading detected</strong>
+              )}
+              <span className={`badge ${CONFIDENCE_BADGE[aiResult.confidence]}`}>
+                {aiResult.confidence} confidence
+              </span>
+            </div>
+            {aiResult.notes && <p className="text-secondary text-xs">{aiResult.notes}</p>}
+            <p className="text-secondary text-xs">
+              {aiResult.value != null
+                ? "Check this against the display before saving."
+                : "Enter the reading manually below or try a clearer photo."}
+            </p>
+          </div>
+        )}
         <div className="form-group">
           <label className="form-label" htmlFor="reading-value">{hours ? "Engine hours" : "Odometer"}</label>
           <input id="reading-value" className="form-input font-mono" inputMode="numeric" pattern="[0-9]*" required

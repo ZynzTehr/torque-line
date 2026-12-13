@@ -4,64 +4,108 @@ import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency, getStalenessClass, getStalenessLabel } from "@/domain/format";
 import { equipmentReading } from "@/domain/maintenance";
-import { buildWorkboard } from "@/domain/workboard";
+import { buildWorkboard, compareUnitNumber } from "@/domain/workboard";
+import { DashboardQuickActions } from "@/components/fleet/DashboardQuickActions";
 import { AddEquipmentButton, ApplyScheduleButton, UnitActions } from "@/components/fleet/UnitActions";
+import { UnitThumb } from "@/components/fleet/UnitThumb";
+import { ImportBackupControl } from "@/components/settings/ImportBackupControl";
+import { SampleFleetButton } from "@/components/settings/SampleFleetButton";
+import { TourAutoOpen } from "@/components/shell/GuidedTour";
+import { latestAttachmentIds } from "@/server/attachmentsStore";
 import { listEquipment } from "@/server/equipmentStore";
 import { requireFleet } from "@/server/fleet";
 import { toBoardEquipment, toBoardSchedule } from "@/server/fleetView";
+import { isFleetEmpty } from "@/server/importStore";
 import { listFleetSchedules } from "@/server/scheduleStore";
 import { fleetServiceSpend } from "@/server/serviceStore";
 import { fleetFuelSpend } from "@/server/fuelStore";
+import { fleetInsuranceSpend } from "@/server/insuranceStore";
+import { fleetPermitSpend } from "@/server/permitsStore";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
 export default function DashboardPage() {
   return (
-    <>
-      <header className="page-header workboard-header">
-        <h2>Fleet workboard</h2>
-      </header>
-      <div className="page-body workboard">
-        <Suspense fallback={<p className="text-secondary">Loading your fleet…</p>}>
-          <Workboard />
-        </Suspense>
-      </div>
-    </>
+    <Suspense fallback={
+      <>
+        <header className="page-header workboard-header">
+          <h2>Fleet workboard</h2>
+        </header>
+        <div className="page-body workboard">
+          <p className="text-secondary">Loading your fleet…</p>
+        </div>
+      </>
+    }>
+      <Workboard />
+    </Suspense>
   );
 }
 
 async function Workboard() {
-  const { fleetId } = await requireFleet();
+  const { fleetId, tourSeenAt } = await requireFleet();
   const db = getDb();
-  const [equipmentRows, scheduleRows, spend, fuelSpend] = await Promise.all([
-    listEquipment(db, fleetId), listFleetSchedules(db, fleetId), fleetServiceSpend(db, fleetId), fleetFuelSpend(db, fleetId),
+  const [equipmentRows, scheduleRows, spend, fuelSpend, permitSpend, insuranceSpend] = await Promise.all([
+    listEquipment(db, fleetId),
+    listFleetSchedules(db, fleetId),
+    fleetServiceSpend(db, fleetId),
+    fleetFuelSpend(db, fleetId),
+    fleetPermitSpend(db, fleetId),
+    fleetInsuranceSpend(db, fleetId),
   ]);
-  const units = equipmentRows.map(toBoardEquipment);
+  const totalSpend = spend + fuelSpend + permitSpend + insuranceSpend;
+  const units = equipmentRows
+    .map(toBoardEquipment)
+    .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber));
+  const unitPhotos = await latestAttachmentIds(db, fleetId, "unit_photo", units.map((u) => u.id));
   const schedules = scheduleRows.map(toBoardSchedule);
   const board = buildWorkboard(units, schedules);
   const hasAttention = board.attention.length + board.noSchedule.length + board.stale.length > 0;
 
   if (!units.length) {
+    const empty = await isFleetEmpty(db, fleetId);
     return (
-      <section className="workboard-welcome">
-        <span className="section-eyebrow">Your fleet starts here</span>
-        <h3>Add your first unit.</h3>
-        <p>Start with a truck, trailer, or reefer. Then record its last service so the next due date has a useful starting point.</p>
-        <AddEquipmentButton label="Add equipment" primary />
-      </section>
+      <>
+        <TourAutoOpen shouldOpen={tourSeenAt == null} />
+        <header className="page-header workboard-header">
+          <h2>Fleet workboard</h2>
+        </header>
+        <div className="page-body workboard">
+          <section className="workboard-welcome">
+            <span className="section-eyebrow">Your fleet starts here</span>
+            <h3>Add your first unit.</h3>
+            <p>Start with a truck, trailer, or reefer, explore the 15-unit sample fleet, or import a FleetPulse JSON backup.</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <AddEquipmentButton label="Add equipment" primary />
+              {empty && <SampleFleetButton />}
+              {empty && <ImportBackupControl fleetEmpty={true} />}
+            </div>
+          </section>
+        </div>
+      </>
     );
   }
 
   return (
     <>
-      <dl className="fleet-summary" aria-label="Fleet summary">
+      <TourAutoOpen shouldOpen={tourSeenAt == null} />
+      <header className="page-header workboard-header flex flex-wrap items-center justify-between gap-3">
+        <h2>Fleet workboard</h2>
+        <DashboardQuickActions units={units} schedules={schedules} />
+      </header>
+      <div className="page-body workboard">
+        <dl className="fleet-summary" aria-label="Fleet summary">
         <div><dt>Units</dt><dd>{board.counts.units}</dd></div>
         <div><dt>Overdue services</dt><dd className={board.counts.overdue ? "text-red" : ""}>{board.counts.overdue}</dd></div>
         <div><dt>Due soon</dt><dd className={board.counts.dueSoon ? "text-yellow" : ""}>{board.counts.dueSoon}</dd></div>
         <div><dt>Service spend</dt><dd>{spend > 0 ? formatCurrency(spend) : "$0"}</dd></div>
         <div><dt>Fuel spend</dt><dd>{fuelSpend > 0 ? formatCurrency(fuelSpend) : "$0"}</dd></div>
-        <div><dt>Total spend</dt><dd>{spend + fuelSpend > 0 ? formatCurrency(spend + fuelSpend) : "$0"}</dd></div>
+        <div><dt>Permit spend</dt><dd>{permitSpend > 0 ? formatCurrency(permitSpend) : "$0"}</dd></div>
+        <div><dt>Insurance spend</dt><dd>{insuranceSpend > 0 ? formatCurrency(insuranceSpend) : "$0"}</dd></div>
+        <div><dt>Total spend</dt><dd>{totalSpend > 0 ? formatCurrency(totalSpend) : "$0"}</dd></div>
       </dl>
+      <p className="text-secondary -mt-4 mb-4 text-xs">
+        All recorded spending across service, fuel, permits, and active commercial insurance policies.
+      </p>
 
       <section className="workboard-section" aria-labelledby="attention-title">
         <div className="section-heading">
@@ -74,7 +118,10 @@ async function Workboard() {
               <span className={`attention-marker ${status === "overdue" ? "is-overdue" : status === "due-soon" ? "is-due" : ""}`} aria-hidden="true" />
               <Link className="unit-link" href={`/equipment/${eq.id}`}>Unit {eq.unitNumber}</Link>
               <div className="attention-description max-md:col-start-2">
-                <strong>{schedule.name}</strong>
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong>{schedule.name}</strong>
+                  <span className="badge badge-neutral text-[11px]">{schedule.category}</span>
+                </div>
                 <span className={status === "overdue" ? "text-red" : "text-secondary"}>{reason}</span>
               </div>
               <div className="max-md:col-start-2"><UnitActions unit={eq} schedules={schedules} scheduleId={schedule.id} show={["service"]} /></div>
@@ -114,7 +161,12 @@ async function Workboard() {
             <tbody>
               {board.register.map(({ equipment: eq, status }) => (
                 <tr key={eq.id}>
-                  <td><Link className="unit-link unit-identity" href={`/equipment/${eq.id}`}><strong>{eq.unitNumber}</strong></Link></td>
+                  <td>
+                    <Link className="unit-link unit-identity flex items-center gap-2.5" href={`/equipment/${eq.id}`}>
+                      <UnitThumb photoId={unitPhotos.get(eq.id)} unitNumber={eq.unitNumber} type={eq.type} size="xs" />
+                      <strong>{eq.unitNumber}</strong>
+                    </Link>
+                  </td>
                   <td>
                     <strong>{[eq.year, eq.make, eq.model].filter(Boolean).join(" ") || eq.type}</strong>
                     <span className="register-sub">{eq.type === "reefer" ? "Refrigeration unit" : eq.type === "trailer" ? "Trailer" : "Tractor"}</span>
@@ -133,6 +185,7 @@ async function Workboard() {
           </table>
         </div>
       </section>
+      </div>
     </>
   );
 }

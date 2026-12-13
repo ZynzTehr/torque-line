@@ -1,16 +1,24 @@
 "use server";
 
 import { refresh } from "next/cache";
+import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
+import * as schema from "@/db/schema";
 import { requireFleet } from "@/server/fleet";
 import { guarded } from "@/server/guarded";
-import { archiveEquipment, createEquipment, updateEquipment, type EquipmentInput } from "@/server/equipmentStore";
+import { archiveEquipment, createEquipment, deleteEquipmentPermanently, updateEquipment, type EquipmentInput } from "@/server/equipmentStore";
 import { recordReading, type ReadingInput } from "@/server/readingsStore";
 import { addSchedule, applyDefaultSchedule, deleteSchedule, updateSchedule, type ScheduleInput } from "@/server/scheduleStore";
 import { deleteServiceRecord, logService, updateServiceRecord, type ServiceEditInput, type ServiceInput } from "@/server/serviceStore";
 import { deleteAttachments, listAttachments, saveAttachment } from "@/server/attachmentsStore";
 import { neonObjectStore } from "@/server/objectStore";
 import { addFuelStop, deleteFuelStop, updateFuelStop, type FuelStopInput } from "@/server/fuelStore";
+import { createPermit, deletePermit, renewPermit, updatePermit, type PermitInput } from "@/server/permitsStore";
+import { createPolicy, deletePolicy, renewPolicy, updatePolicy, type PolicyInput } from "@/server/insuranceStore";
+import { clearFleetData } from "@/server/fleetClear";
+import { importLegacyBackup } from "@/server/importStore";
+import { decodeVin } from "@/server/vinDecode";
+import { createSampleFleetBackup } from "@/domain/sampleFleet";
 
 /**
  * Server actions are public HTTP endpoints. Each one derives the fleet from the session through
@@ -25,11 +33,33 @@ async function withFleet<T>(run: (ctx: { fleetId: string; userId: string }) => P
   });
 }
 
-export async function createEquipmentAction(input: EquipmentInput) {
-  return withFleet(async ({ fleetId }) => {
-    const created = await createEquipment(getDb(), fleetId, input);
-    if (created.ok) await applyDefaultSchedule(getDb(), fleetId, created.equipment.id);
-    return created.ok ? { ok: true as const, id: created.equipment.id } : created;
+export async function createEquipmentAction(input: EquipmentInput & { startingReading?: number | null }) {
+  const { startingReading, ...equipmentFields } = input;
+  return withFleet(async (actor) => {
+    const db = getDb();
+    const created = await createEquipment(db, actor.fleetId, equipmentFields);
+    if (!created.ok) return created;
+    await applyDefaultSchedule(db, actor.fleetId, created.equipment.id);
+    if (
+      startingReading != null
+      && Number.isFinite(startingReading)
+      && startingReading >= 0
+      && created.equipment.type !== "trailer"
+    ) {
+      await recordReading(db, actor, {
+        equipmentId: created.equipment.id,
+        value: Math.round(startingReading),
+        source: "manual",
+      });
+    }
+    return { ok: true as const, id: created.equipment.id };
+  });
+}
+
+export async function decodeVinAction(vin: string) {
+  return guarded("decodeVin", async () => {
+    await requireFleet();
+    return decodeVin(vin);
   });
 }
 
@@ -42,6 +72,10 @@ export async function updateEquipmentAction(id: string, input: Partial<Equipment
 
 export async function archiveEquipmentAction(id: string) {
   return withFleet(({ fleetId }) => archiveEquipment(getDb(), fleetId, id));
+}
+
+export async function deleteEquipmentPermanentlyAction(id: string) {
+  return withFleet(async ({ fleetId }) => deleteEquipmentPermanently(getDb(), await neonObjectStore(), fleetId, id));
 }
 
 export async function recordReadingAction(input: Omit<ReadingInput, "source" | "observedAt"> & { fromPhoto?: boolean }) {
@@ -71,9 +105,9 @@ export async function deleteServiceRecordAction(id: string) {
   });
 }
 
-const RECEIPT_KINDS = ["service_receipt", "fuel_receipt"] as const;
+const RECEIPT_KINDS = ["service_receipt", "fuel_receipt", "permit_document", "insurance_document", "unit_photo"] as const;
 
-/** Save a receipt photo on a service record or fuel stop, replacing the one it had. */
+/** Save a photo on a service record, fuel stop, permit, insurance policy, or unit, replacing any previous one. */
 export async function attachReceiptAction(form: FormData) {
   return withFleet(async (actor) => {
     const kind = RECEIPT_KINDS.find((k) => k === form.get("kind"));
@@ -133,5 +167,94 @@ export async function deleteFuelStopAction(id: string) {
     const r = await deleteFuelStop(getDb(), fleetId, id);
     if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "fuel_receipt", parentId: id });
     return r;
+  });
+}
+
+export async function createPermitAction(input: PermitInput) {
+  return withFleet(async (actor) => {
+    const r = await createPermit(getDb(), actor, input);
+    return r.ok ? { ok: true as const, id: r.permit.id } : r;
+  });
+}
+
+export async function updatePermitAction(id: string, input: PermitInput) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await updatePermit(getDb(), fleetId, id, input);
+    return r.ok ? { ok: true as const, id: r.permit.id } : r;
+  });
+}
+
+export async function renewPermitAction(oldId: string, input: Omit<PermitInput, "renewedFromId">) {
+  return withFleet(async (actor) => {
+    const r = await renewPermit(getDb(), actor, oldId, input);
+    return r.ok ? { ok: true as const, id: r.permit.id } : r;
+  });
+}
+
+export async function deletePermitAction(id: string) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await deletePermit(getDb(), fleetId, id);
+    if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "permit_document", parentId: id });
+    return r;
+  });
+}
+
+export async function createPolicyAction(input: PolicyInput) {
+  return withFleet(async (actor) => {
+    const r = await createPolicy(getDb(), actor, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function updatePolicyAction(id: string, input: PolicyInput) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await updatePolicy(getDb(), fleetId, id, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function renewPolicyAction(oldId: string, input: Omit<PolicyInput, "renewedFromId">) {
+  return withFleet(async (actor) => {
+    const r = await renewPolicy(getDb(), actor, oldId, input);
+    return r.ok ? { ok: true as const, id: r.policy.id } : r;
+  });
+}
+
+export async function deletePolicyAction(id: string) {
+  return withFleet(async ({ fleetId }) => {
+    const r = await deletePolicy(getDb(), fleetId, id);
+    if (r.ok) await deleteAttachments(getDb(), await neonObjectStore(), fleetId, { kind: "insurance_document", parentId: id });
+    return r;
+  });
+}
+
+export async function importLegacyBackupAction(rawPayload: unknown) {
+  return withFleet((actor) => importLegacyBackup(getDb(), actor, rawPayload));
+}
+
+export async function loadSampleFleetAction() {
+  return withFleet((actor) => importLegacyBackup(getDb(), actor, createSampleFleetBackup(), { markSample: true }));
+}
+
+export async function clearSampleDataAction() {
+  return guarded("clearSampleDataAction", async () => {
+    const { fleetId, sampleLoadedAt } = await requireFleet();
+    if (!sampleLoadedAt) {
+      return { ok: false as const, code: "not-sample" as const, message: "Only sample data can be cleared without a password. Use Clear all data in Settings." };
+    }
+    await clearFleetData(getDb(), await neonObjectStore(), fleetId);
+    refresh();
+    return { ok: true as const };
+  });
+}
+
+export async function markTourSeenAction() {
+  return guarded("markTourSeenAction", async () => {
+    const { fleetId, user } = await requireFleet();
+    await getDb()
+      .update(schema.memberships)
+      .set({ tourSeenAt: new Date() })
+      .where(and(eq(schema.memberships.fleetId, fleetId), eq(schema.memberships.userId, user.id)));
+    return { ok: true as const };
   });
 }

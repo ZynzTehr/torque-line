@@ -40,18 +40,33 @@ const toItem = (s: BoardSchedule): MaintenanceItem => ({
 });
 const toEquipment = (e: BoardEquipment): Equipment => ({ ...e });
 const RANK: Record<string, number> = { overdue: 0, "due-soon": 1, unknown: 2 };
+const ALL_STATUS_RANK: Record<StatusResult["status"], number> = {
+  overdue: 0,
+  "due-soon": 1,
+  unknown: 2,
+  ok: 3,
+  disabled: 4,
+};
+
+export function compareUnitNumber(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
 
 export function buildWorkboard(equipment: BoardEquipment[], schedules: BoardSchedule[], now: Date = new Date()) {
   const byUnit = new Map<string, BoardSchedule[]>();
   for (const s of schedules) byUnit.set(s.equipmentId, [...(byUnit.get(s.equipmentId) ?? []), s]);
 
-  const attention: AttentionItem[] = equipment
-    .flatMap((eq) => (byUnit.get(eq.id) ?? []).filter((s) => s.enabled).map((schedule) => {
+  const allItems: AttentionItem[] = equipment
+    .flatMap((eq) => (byUnit.get(eq.id) ?? []).map((schedule) => {
       const { status, reason } = serviceStatus(toItem(schedule), toEquipment(eq), now);
       return { equipment: eq, schedule, status, reason };
     }))
-    .filter((a) => a.status in RANK)
-    .sort((x, y) => RANK[x.status] - RANK[y.status]);
+    .sort((x, y) =>
+      ALL_STATUS_RANK[x.status] - ALL_STATUS_RANK[y.status]
+      || compareUnitNumber(x.equipment.unitNumber, y.equipment.unitNumber)
+      || x.schedule.name.localeCompare(y.schedule.name));
+
+  const attention: AttentionItem[] = allItems.filter((a) => a.schedule.enabled && a.status in RANK);
 
   const noSchedule = equipment.filter((eq) => !(byUnit.get(eq.id) ?? []).some((s) => s.enabled));
   const stale = equipment.filter((eq) => eq.type !== "trailer" && daysSince(eq.readingUpdatedAt, now) > STALE_AFTER_DAYS);
@@ -65,7 +80,11 @@ export function buildWorkboard(equipment: BoardEquipment[], schedules: BoardSche
       units: equipment.length,
       overdue: attention.filter((a) => a.status === "overdue").length,
       dueSoon: attention.filter((a) => a.status === "due-soon").length,
+      unknown: allItems.filter((a) => a.status === "unknown").length,
+      ok: allItems.filter((a) => a.status === "ok").length,
+      disabled: allItems.filter((a) => a.status === "disabled").length,
     },
+    allItems,
     attention,
     noSchedule,
     stale,

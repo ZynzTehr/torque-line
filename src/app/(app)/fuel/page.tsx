@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getDb } from "@/db";
 import { formatCurrency, formatDate } from "@/domain/format";
+import { compareUnitNumber } from "@/domain/workboard";
 import { AddFuelStopButton } from "@/components/fleet/AddFuelStopSheet";
 import { FuelStopRow } from "@/components/fleet/FuelStopRow";
 import { latestAttachmentIds } from "@/server/attachmentsStore";
@@ -14,6 +15,14 @@ export const metadata: Metadata = { title: "Fuel" };
 const PRODUCT = { diesel: "Diesel", def: "DEF", reefer: "Reefer" } as const;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const PAGE = 50;
+
+const ppgFormatter = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 3,
+  maximumFractionDigits: 3,
+});
+const formatPricePerGallon = (n: number) => `${ppgFormatter.format(n)}/gal`;
 
 export default function FuelPage({ searchParams }: PageProps<"/fuel">) {
   return (
@@ -43,7 +52,10 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
   const more = stops.length > limit;
   const shown = stops.slice(0, limit);
   const receipts = await latestAttachmentIds(db, fleetId, "fuel_receipt", shown.map((s) => s.id));
-  const pick = (t: string) => units.filter((u) => u.type === t).map((u) => ({ id: u.id, unitNumber: u.unitNumber }));
+  const pick = (t: string) => units
+    .filter((u) => u.type === t)
+    .sort((a, b) => compareUnitNumber(a.unitNumber, b.unitNumber))
+    .map((u) => ({ id: u.id, unitNumber: u.unitNumber, label: [u.year, u.make, u.model].filter(Boolean).join(" ") }));
   const tractors = pick("tractor");
   const reefers = pick("reefer");
   const filtered = Boolean(filter.equipmentId || filter.year || filter.month || filter.date);
@@ -75,7 +87,11 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
             <label className="form-label" htmlFor="f-unit">Unit</label>
             <select id="f-unit" name="unit" className="form-select" defaultValue={filter.equipmentId ?? ""}>
               <option value="">All units</option>
-              {[...tractors, ...reefers].map((u) => <option key={u.id} value={u.id}>Unit {u.unitNumber}</option>)}
+              {[...tractors, ...reefers].map((u) => (
+                <option key={u.id} value={u.id}>
+                  Unit {u.unitNumber}{u.label ? ` · ${u.label}` : ""}
+                </option>
+              ))}
             </select>
           </div>
           <div className="form-group">
@@ -121,12 +137,26 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
                 <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-1">
                   <span className="min-w-0">
                     <strong className="block text-sm">{formatDate(s.date)}{s.station ? ` · ${s.station}` : ""}</strong>
-                    {s.lines.map((l) => (
-                      <span key={l.product} className="text-secondary block text-xs">
-                        {[`${PRODUCT[l.product]} · Unit ${l.unitNumber}${l.unitRemoved ? " (removed)" : ""}`, gallons(l.gallons),
-                          l.pricePerGallon != null ? `${formatCurrency(l.pricePerGallon)}/gal` : null, formatCurrency(l.subtotal)].filter(Boolean).join(" · ")}
-                      </span>
-                    ))}
+                    {s.lines.map((l) => {
+                      const tail = [
+                        gallons(l.gallons),
+                        l.pricePerGallon != null ? formatPricePerGallon(l.pricePerGallon) : null,
+                        formatCurrency(l.subtotal),
+                      ].filter(Boolean).join(" · ");
+                      return (
+                        <span key={l.product} className="text-secondary block text-xs">
+                          {PRODUCT[l.product]} ·{" "}
+                          {l.unitRemoved ? (
+                            <span className="font-mono">Unit {l.unitNumber} (removed)</span>
+                          ) : (
+                            <Link href={`/equipment/${l.equipmentId}`} className="text-accent font-mono hover:underline">
+                              Unit {l.unitNumber}
+                            </Link>
+                          )}
+                          {tail ? ` · ${tail}` : ""}
+                        </span>
+                      );
+                    })}
                     {s.notes && <span className="text-secondary mt-0.5 line-clamp-2 block text-xs">{s.notes}</span>}
                   </span>
                   <span className="font-mono text-sm">{formatCurrency(s.total)}</span>

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AI_MODEL, anthropicTransport, FALLBACK_BETA, READ_MODEL, type AiModel, type AiTransport } from "@/ai/structured";
-import { imageBlock, lookupIntervals, readFuelReceipt, readMeter, readServiceReceipt } from "@/ai/tasks";
+import { imageBlock, lookupIntervals, readFuelReceipt, readInsuranceDocument, readMeter, readPermitDocument, readServiceReceipt } from "@/ai/tasks";
 import { buildDiagnosisTurn, runDiagnosis, type StoredTurn } from "@/ai/diagnose";
 
 const live = Boolean(process.env.LIVE && process.env.ANTHROPIC_API_KEY);
@@ -40,6 +40,10 @@ const photoReads = [
       { fuel_type: "diesel", gallons: 120.5, price_per_gallon: 3.899, total_cost: 469.83 },
       { fuel_type: "def", gallons: 5, price_per_gallon: 3.5, total_cost: 17.5 },
     ] }],
+  ["permit document", (x: AiTransport | null) => readPermitDocument(x, photo("permit-ifta")),
+    { is_permit_document: true, permit_type: "ifta", permit_number: "TX-IFTA-2026-88412", expiration_date: "2026-12-31", cost: 25 }],
+  ["insurance certificate", (x: AiTransport | null) => readInsuranceDocument(x, photo("insurance-coi")),
+    { is_insurance_document: true, policy_type: "auto_liability", policy_number: "GWC-2026-99104", expiration_date: "2027-01-01", coverage_limit: 1000000 }],
 ] as const;
 
 describe.skipIf(!live)("Claude, live", () => {

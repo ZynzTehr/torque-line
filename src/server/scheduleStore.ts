@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import * as schema from "@/db/schema";
 import { getDefaultMaintenanceItems } from "@/domain/templates";
@@ -104,4 +104,116 @@ export async function deleteSchedule(db: AppDb, fleetId: string, id: string): Pr
   await db.delete(schema.maintenanceSchedules)
     .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), eq(schema.maintenanceSchedules.id, id)));
   return { ok: true };
+}
+
+/**
+ * Apply AI-suggested schedule items in "add" or "replace" mode inside one transaction.
+ * In "replace" mode, existing items matched by case-insensitive name are updated in place so
+ * their UUIDs, last-service baselines, and linked service_records.schedule_id stay intact.
+ */
+export async function acceptSchedules(
+  db: AppDb,
+  fleetId: string,
+  equipmentId: string,
+  rawItems: ScheduleInput[],
+  mode: "add" | "replace" = "add",
+): Promise<{ ok: true; added: number; updated: number; removed: number; skipped: number } | Failure> {
+  const unit = await getEquipment(db, fleetId, equipmentId);
+  if (!unit) return notFound("That unit");
+
+  const validItems: z.infer<typeof scheduleFields>[] = [];
+  let skipped = 0;
+  const seenNames = new Set<string>();
+  for (const raw of rawItems.slice(0, 40)) {
+    const parsed = scheduleFields.safeParse({ ...raw, source: "ai_accepted" });
+    if (!parsed.success || checkTriggers(unit.type, parsed.data.mileageInterval, parsed.data.timeInterval)) {
+      skipped += 1;
+      continue;
+    }
+    const key = parsed.data.name.toLowerCase();
+    if (seenNames.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    seenNames.add(key);
+    validItems.push(parsed.data);
+  }
+
+  return db.transaction(async (tx) => {
+    const existing = await tx.select().from(schema.maintenanceSchedules)
+      .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), eq(schema.maintenanceSchedules.equipmentId, equipmentId)));
+    const byName = new Map<string, ScheduleRow>();
+    for (const row of existing) {
+      const k = row.name.trim().toLowerCase();
+      if (!byName.has(k)) byName.set(k, row);
+    }
+
+    let added = 0;
+    let updated = 0;
+    const keptIds = new Set<string>();
+
+    for (const d of validItems) {
+      const match = byName.get(d.name.toLowerCase());
+      if (mode === "add") {
+        if (match) {
+          skipped += 1;
+          continue;
+        }
+        await tx.insert(schema.maintenanceSchedules).values({
+          fleetId,
+          equipmentId,
+          name: d.name,
+          category: d.category,
+          description: d.description ?? null,
+          mileageInterval: d.mileageInterval ?? null,
+          timeIntervalDays: d.timeInterval ?? null,
+          enabled: d.enabled ?? true,
+          source: "ai_accepted",
+          sourceDetail: d.sourceDetail ?? null,
+        });
+        added += 1;
+      } else if (match) {
+        await tx.update(schema.maintenanceSchedules).set({
+          name: d.name,
+          category: d.category,
+          description: d.description ?? null,
+          mileageInterval: d.mileageInterval ?? null,
+          timeIntervalDays: d.timeInterval ?? null,
+          enabled: true,
+          source: "ai_accepted",
+          sourceDetail: d.sourceDetail ?? null,
+          updatedAt: new Date(),
+        }).where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), eq(schema.maintenanceSchedules.id, match.id)));
+        keptIds.add(match.id);
+        updated += 1;
+      } else {
+        const [inserted] = await tx.insert(schema.maintenanceSchedules).values({
+          fleetId,
+          equipmentId,
+          name: d.name,
+          category: d.category,
+          description: d.description ?? null,
+          mileageInterval: d.mileageInterval ?? null,
+          timeIntervalDays: d.timeInterval ?? null,
+          enabled: true,
+          source: "ai_accepted",
+          sourceDetail: d.sourceDetail ?? null,
+        }).returning({ id: schema.maintenanceSchedules.id });
+        keptIds.add(inserted.id);
+        added += 1;
+      }
+    }
+
+    let removed = 0;
+    if (mode === "replace" && validItems.length > 0) {
+      const toDelete = existing.filter((row) => !keptIds.has(row.id)).map((row) => row.id);
+      if (toDelete.length > 0) {
+        await tx.delete(schema.maintenanceSchedules)
+          .where(and(eq(schema.maintenanceSchedules.fleetId, fleetId), inArray(schema.maintenanceSchedules.id, toDelete)));
+        removed = toDelete.length;
+      }
+    }
+
+    return { ok: true as const, added, updated, removed, skipped };
+  });
 }

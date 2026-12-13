@@ -43,6 +43,13 @@
       "when": 1793120784088,
       "tag": "0005_platform_admin_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796156723762,
+      "tag": "0006_permits_insurance_and_parity",
+      "breakpoints": true
     }
   ]
 }

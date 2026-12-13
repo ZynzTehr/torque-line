@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Icon } from "@/components/Icon";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { Sheet } from "@/components/ui/Sheet";
+import { useToast } from "@/components/ui/Toast";
 import { authClient } from "@/lib/auth/client";
 import { checkNewPassword, orThrow, passwordFailureMessage } from "@/lib/auth/errors";
 
@@ -16,6 +17,7 @@ export function ChangePassword() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState(false);
+  const { toast } = useToast();
 
   const close = () => { setOpen(false); setCurrent(""); setNext(""); setConfirm(""); setError(null); };
 
@@ -28,6 +30,7 @@ export function ChangePassword() {
     try {
       orThrow(await authClient.changePassword({ currentPassword: current, newPassword: next, revokeOtherSessions: true }));
       setDone(true);
+      toast("Password changed. Other devices signed out.");
       close();
     } catch (caught) {
       console.error("Password change failed", caught);

@@ -8,7 +8,7 @@ test("landing renders the brand, headline and entry button without horizontal ov
   await expect.poll(() => hero.evaluate((el) => Number(getComputedStyle(el).opacity)), { timeout: 3000 }).toBe(1);
   await expect(page.getByRole("heading", { level: 1, name: "Stay Ahead of Overdue Service" })).toBeInViewport();
   await expect(page.getByRole("img", { name: "Torqueline" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Open my fleet/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /Get started|Open my fleet/ })).toBeEnabled();
 
   const overflow = await page.evaluate(() => {
     const hero = document.querySelector(".landing-hero-center")!.getBoundingClientRect();

@@ -4,6 +4,8 @@ import { useState } from "react";
 import { deleteScheduleAction, updateScheduleAction } from "@/app/(app)/actions";
 import { Sheet } from "@/components/ui/Sheet";
 import { SwipeRow } from "@/components/ui/SwipeRow";
+import { useToast } from "@/components/ui/Toast";
+import { useAction } from "@/components/ui/useAction";
 import type { BoardEquipment, BoardSchedule } from "@/domain/workboard";
 import { LogServiceSheet } from "./LogServiceSheet";
 
@@ -12,10 +14,14 @@ export function ScheduleItemRow({ unit, schedules, item, children }: {
   unit: BoardEquipment; schedules: BoardSchedule[]; item: BoardSchedule; children: React.ReactNode;
 }) {
   const [sheet, setSheet] = useState<"service" | "delete" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { pending, error, setError, run } = useAction();
+  const { toast } = useToast();
   const toggle = async () => {
-    const r = await updateScheduleAction(item.id, { enabled: !item.enabled });
-    if (!r.ok) setError(r.message);
+    const nextEnabled = !item.enabled;
+    const r = await run(() => updateScheduleAction(item.id, { enabled: nextEnabled }));
+    if (!r) return;
+    if (!r.ok) { setError(r.message); return; }
+    toast(`${item.name} ${nextEnabled ? "resumed" : "paused"}`);
   };
   return (
     <>
@@ -29,10 +35,12 @@ export function ScheduleItemRow({ unit, schedules, item, children }: {
       <Sheet open={sheet === "delete"} onClose={() => setSheet(null)} title="Remove schedule item?"
         footer={<>
           <button type="button" className="btn btn-ghost" onClick={() => setSheet(null)}>Keep it</button>
-          <button type="button" className="btn btn-danger" onClick={async () => {
-            const r = await deleteScheduleAction(item.id);
-            if (!r.ok) setError(r.message);
+          <button type="button" className="btn btn-danger" disabled={pending} onClick={async () => {
+            const r = await run(() => deleteScheduleAction(item.id));
             setSheet(null);
+            if (!r) return;
+            if (!r.ok) { setError(r.message); return; }
+            toast(`${item.name} removed from schedule`);
           }}>Remove</button>
         </>}>
         <p className="text-secondary text-sm">{item.name} will stop appearing on the workboard. Service records already logged stay in the history.</p>

@@ -92,7 +92,7 @@ async function purgeAccount(tx: Tx, userId: string): Promise<{ fleetIds: string[
   }
   if (purged.length) await tx.delete(schema.fleets).where(inArray(schema.fleets.id, purged));
 
-  for (const t of [schema.readings, schema.serviceRecords, schema.fuelStops, schema.diagnosticSessions, schema.attachments]) {
+  for (const t of [schema.readings, schema.serviceRecords, schema.fuelStops, schema.diagnosticSessions, schema.attachments, schema.permits, schema.insurancePolicies]) {
     await tx.update(t).set({ createdBy: DELETED_USER }).where(eq(t.createdBy, userId));
   }
   await tx.update(schema.fleets).set({ statusChangedBy: null }).where(eq(schema.fleets.statusChangedBy, userId));
