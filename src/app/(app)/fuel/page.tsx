@@ -44,14 +44,19 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
   const year = Number(one(params.year)) || undefined;
   const month = Number(one(params.month)) || undefined;
   const filter: FuelFilter = { equipmentId: one(params.unit), year, month: month && month >= 1 && month <= 12 ? month : undefined, date: one(params.date) };
-  const limit = Math.min(Number(one(params.limit)) || PAGE, 1000);
+  const rawPage = Number(one(params.page));
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const offset = (page - 1) * PAGE;
   const { fleetId } = await requireFleet();
   const db = getDb();
   const [units, stops, spend, years] = await Promise.all([
-    listEquipment(db, fleetId), listFuelStops(db, fleetId, { ...filter, limit: limit + 1 }), fuelSpendByProduct(db, fleetId, filter), fuelYears(db, fleetId),
+    listEquipment(db, fleetId),
+    listFuelStops(db, fleetId, { ...filter, limit: PAGE + 1, offset }),
+    fuelSpendByProduct(db, fleetId, filter),
+    fuelYears(db, fleetId),
   ]);
-  const more = stops.length > limit;
-  const shown = stops.slice(0, limit);
+  const more = stops.length > PAGE;
+  const shown = stops.slice(0, PAGE);
   const receipts = await latestAttachmentIds(db, fleetId, "fuel_receipt", shown.map((s) => s.id));
   const pick = (t: string) => units
     .filter((u) => u.type === t)
@@ -61,7 +66,10 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
   const reefers = pick("reefer");
   const filtered = Boolean(filter.equipmentId || filter.year || filter.month || filter.date);
   const active = Object.fromEntries(Object.entries({ unit: filter.equipmentId, year: filter.year, month: filter.month, date: filter.date }).filter(([, v]) => v).map(([k, v]) => [k, String(v)]));
-  const moreHref = `/fuel?${new URLSearchParams({ ...active, limit: String(limit + PAGE) })}`;
+  const pageHref = (nextPage: number) => {
+    const qs = new URLSearchParams(nextPage > 1 ? { ...active, page: String(nextPage) } : active).toString();
+    return qs ? `/fuel?${qs}` : "/fuel";
+  };
 
   if (!tractors.length && !reefers.length && !stops.length && !filtered) {
     return (
@@ -121,7 +129,7 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
       )}
 
       <div className="section-heading">
-        <div><span className="section-eyebrow">{shown.length} {shown.length === 1 ? "stop" : "stops"}{more ? " shown so far" : ""}</span><h3 id="stops-title">{filtered ? "Matching fuel stops" : "Fuel stops"}</h3></div>
+        <div><span className="section-eyebrow">{shown.length} {shown.length === 1 ? "stop" : "stops"}{page > 1 || more ? ` · Page ${page}` : ""}</span><h3 id="stops-title">{filtered ? "Matching fuel stops" : "Fuel stops"}</h3></div>
         <AddFuelStopButton tractors={tractors} reefers={reefers} />
       </div>
       {shown.length === 0 ? (
@@ -167,7 +175,13 @@ async function Fuel({ searchParams }: { searchParams: Promise<Record<string, str
           ))}
         </ul>
       )}
-      {more && <Link href={moreHref} className="btn btn-secondary btn-sm mt-4" scroll={false}>Show more</Link>}
+      {(page > 1 || more) && (
+        <nav className="mt-4 flex items-center gap-2" aria-label="Fuel stops pagination">
+          {page > 1 && <Link href={pageHref(page - 1)} className="btn btn-secondary btn-sm">← Previous</Link>}
+          <span className="text-secondary text-xs">Page {page}</span>
+          {more && <Link href={pageHref(page + 1)} className="btn btn-secondary btn-sm">Next →</Link>}
+        </nav>
+      )}
     </section>
   );
 }

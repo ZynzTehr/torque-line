@@ -40,3 +40,29 @@ test("reduced motion shows the hero immediately and boot scripts restore saved p
   expect(pageErrors).toEqual([]);
   await context.close();
 });
+
+test("health endpoint, security headers, auth proxy guards, and branded 404 hold on the live server", async ({ request, page }) => {
+  const health = await request.get("/api/health");
+  expect(health.status()).toBe(200);
+  expect(health.headers()["cache-control"]).toContain("no-store");
+  expect(await health.json()).toMatchObject({ status: "ok" });
+
+  const home = await request.get("/");
+  expect(home.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(home.headers()["x-frame-options"]).toBe("DENY");
+  expect(home.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(home.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+
+  const resetPage = await request.get("/auth/reset-password");
+  expect(resetPage.headers()["referrer-policy"]).toBe("no-referrer");
+
+  const blockedReset = await request.post("/api/auth/reset-password", { data: { token: "t", newPassword: "x" } });
+  expect(blockedReset.status()).toBe(404);
+
+  const traversal = await request.get("/api/auth/%2e%2e/admin");
+  expect([400, 404]).toContain(traversal.status());
+
+  const missing = await page.goto("/this-route-does-not-exist");
+  expect(missing?.status()).toBe(404);
+  await expect(page.getByRole("heading", { level: 1, name: /Page not found/i })).toBeVisible();
+});

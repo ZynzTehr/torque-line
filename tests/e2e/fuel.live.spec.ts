@@ -22,7 +22,7 @@ test("fuel stops can be corrected, filtered, and deleted with their receipt", as
   await page.goto("/auth/sign-up");
   await page.getByLabel("Your name").fill("Finn Fuel");
   await page.getByLabel("Email").fill(`e2e+f${stamp}@example.com`);
-  await page.getByLabel("Password").fill(`Torque-${stamp}!`);
+  await page.getByLabel("Password", { exact: true }).fill(`Torque-${stamp}!`);
   await page.getByRole("button", { name: "Create account" }).click();
   await page.waitForURL("**/dashboard", { timeout: 30_000 });
 

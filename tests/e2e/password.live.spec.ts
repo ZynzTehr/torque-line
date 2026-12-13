@@ -54,7 +54,7 @@ async function submitAuthForm(page: Page, button: string) {
 async function signIn(page: Page, email: string, password: string) {
   await page.goto("/auth/sign-in");
   await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   await submitAuthForm(page, "Sign in");
 }
 
@@ -230,7 +230,7 @@ test.describe("email verification", () => {
       await page.goto("/auth/sign-up");
       await page.getByLabel("Your name").fill("Vera Verify");
       await page.getByLabel("Email").fill(owner.email);
-      await page.getByLabel("Password").fill(owner.password);
+      await page.getByLabel("Password", { exact: true }).fill(owner.password);
       await submitAuthForm(page, "Create account");
       // The address is handed over in the tab, never in the URL.
       await page.waitForURL((url) => url.pathname === "/auth/verify-email" && url.search === "");

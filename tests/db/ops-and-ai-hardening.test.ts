@@ -776,13 +776,15 @@ describe("export cancellation abort and rate limiting", () => {
 
     const aheadSignals: AbortSignal[] = [];
     let calls = 0;
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
     const slowStore: ObjectStore = {
       ...store,
       async get(key, options) {
         calls++;
         if (calls === 1) {
-          // Wait past photoBudgetMs so pull #2 triggers skipRest() while photos 2..5 are in `ahead`.
-          await new Promise((r) => setTimeout(r, 30));
+          // Advance virtual clock past photoBudgetMs so pull #2 triggers skipRest() while photos 2..5 are in `ahead`.
+          fakeNow += 50;
           return store.get(key);
         }
         if (options?.signal) aheadSignals.push(options.signal);
@@ -791,14 +793,18 @@ describe("export cancellation abort and rate limiting", () => {
     };
 
     let summary: ExportSummary | undefined;
-    const stream = await exportFleet(db, slowStore, f.fleetId, {
-      photoBudgetMs: 15,
-      photoTimeoutMs: 60_000,
-      onDone: (s) => { summary = s; },
-    });
-    const reader = stream.getReader();
-    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      // drain zip to completion
+    try {
+      const stream = await exportFleet(db, slowStore, f.fleetId, {
+        photoBudgetMs: 15,
+        photoTimeoutMs: 60_000,
+        onDone: (s) => { summary = s; },
+      });
+      const reader = stream.getReader();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        // drain zip to completion
+      }
+    } finally {
+      nowSpy.mockRestore();
     }
 
     expect(aheadSignals.length).toBeGreaterThanOrEqual(3);

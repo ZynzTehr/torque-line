@@ -94,6 +94,7 @@ function rateLimitConfigFor(method: HttpMethod, joined: string): AuthRateConfig 
   if (method !== "POST") return null;
   if (joined === "sign-up/email") return { bucket: "auth-signup", limit: 10, windowSeconds: 600 };
   if (joined === "sign-in/email") return { bucket: "auth-signin", limit: 20, windowSeconds: 300 };
+  if (joined === "change-password") return { bucket: "auth-change-password", limit: 10, windowSeconds: 600 };
   if (joined === "request-password-reset" || joined === "forget-password") {
     return { bucket: "auth-forgot", limit: 10, windowSeconds: 600 };
   }

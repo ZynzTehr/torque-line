@@ -191,16 +191,33 @@ export async function deleteEquipmentPermanently(
   });
 
   if (!result) return notFound("That unit");
-  for (const key of result.storageKeys) {
-    await store.delete(key).catch((error: unknown) => {
-      logError("storage.delete.failed", {
-        op: "deleteEquipmentPermanently",
-        fleetId,
-        equipmentId: id,
-        storageKey: key,
-        ...extractErrorMeta(error),
-      });
-    });
+  if (result.storageKeys.length > 0) {
+    let failedKeys: string[] = [];
+    if (store.deleteMany) {
+      try {
+        const res = await store.deleteMany(result.storageKeys);
+        failedKeys = res.failed;
+      } catch (error) {
+        failedKeys = result.storageKeys;
+        logError("storage.delete.failed", { op: "deleteEquipmentPermanently", fleetId, equipmentId: id, ...extractErrorMeta(error) });
+      }
+    } else {
+      for (const key of result.storageKeys) {
+        try {
+          await store.delete(key);
+        } catch (error) {
+          failedKeys.push(key);
+          logError("storage.delete.failed", { op: "deleteEquipmentPermanently", fleetId, equipmentId: id, ...extractErrorMeta(error) });
+        }
+      }
+    }
+    if (failedKeys.length > 0) {
+      logError("storage.delete.failed", { op: "deleteEquipmentPermanently", fleetId, equipmentId: id, failedCount: failedKeys.length });
+      await db.insert(schema.purgeFailedObjects)
+        .values(failedKeys.map((storageKey) => ({ storageKey, lastError: "deleteEquipmentPermanently" })))
+        .onConflictDoNothing()
+        .catch(() => undefined);
+    }
   }
   return { ok: true };
 }
